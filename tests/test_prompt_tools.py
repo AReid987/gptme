@@ -1,6 +1,6 @@
 import pytest
 from gptme.prompts import prompt_tools
-from gptme.tools import init_tools
+from gptme.tools import ToolFormat, clear_tools, init_tools
 
 
 @pytest.mark.parametrize(
@@ -43,7 +43,6 @@ from gptme.tools import init_tools
             True,
             [
                 "the `shell` tool",
-                "aliases",
                 """@shell: {
   "command": "cat file.txt"
 }""",
@@ -56,7 +55,6 @@ from gptme.tools import init_tools
             False,
             [
                 "the `shell` tool",
-                "aliases",
             ],
             [
                 """@shell: {
@@ -75,10 +73,10 @@ from gptme.tools import init_tools
         "Tool without example",
     ],
 )
-def test_prompt_tools(tool_format, example, expected, not_expected):
-    init_tools(allowlist=frozenset(("shell", "read")))
-
-    prompt = next(prompt_tools(example, tool_format)).content
+def test_prompt_tools(tool_format: ToolFormat, example: bool, expected, not_expected):
+    clear_tools()
+    tools = init_tools(allowlist=["shell", "read"])
+    prompt = next(prompt_tools(tools, tool_format, example)).content
 
     for expect in expected:
         assert expect in prompt

@@ -14,6 +14,8 @@ from rich.syntax import Syntax
 from tomlkit._utils import escape_string
 from typing_extensions import Self
 
+from gptme.llm.models import get_default_model
+
 from .codeblock import Codeblock
 from .constants import ROLE_COLOR
 from .util import console, get_tokenizer
@@ -30,22 +32,23 @@ class Message:
     Attributes:
         role: The role of the message sender (system, user, or assistant).
         content: The content of the message.
+        timestamp: The timestamp of the message.
+        files: Files attached to the message, could e.g. be images for vision.
         pinned: Whether this message should be pinned to the top of the chat, and never context-trimmed.
         hide: Whether this message should be hidden from the chat output (but still be sent to the assistant).
         quiet: Whether this message should be printed on execution (will still print on resume, unlike hide).
                This is not persisted to the log file.
-        timestamp: The timestamp of the message.
-        files: Files attached to the message, could e.g. be images for vision.
     """
 
     role: Literal["system", "user", "assistant"]
     content: str
-    pinned: bool = False
-    hide: bool = False
-    quiet: bool = False
     timestamp: datetime = field(default_factory=datetime.now)
     files: list[Path] = field(default_factory=list)
     call_id: str | None = None
+
+    pinned: bool = False
+    hide: bool = False
+    quiet: bool = False
 
     def __post_init__(self):
         assert isinstance(self.timestamp, datetime)
@@ -192,7 +195,8 @@ call_id = "{self.call_id}"
         """Get the input cost of the message in USD."""
         from .llm.models import get_model  # noreorder
 
-        m = get_model(model)
+        m = get_model(model) if model else get_default_model()
+        assert m, "No model specified or loaded"
         tok = len_tokens(self, f"{m.provider}/{m.model}")
         price = (m.price_output if output else m.price_input) / 1_000_000
         return tok * price
@@ -211,6 +215,7 @@ def format_msgs(
         if highlight:
             color = ROLE_COLOR[msg.role]
             userprefix = f"[bold {color}]{userprefix}[/bold {color}]"
+
         # get terminal width
         max_len = shutil.get_terminal_size().columns - len(userprefix)
         output = ""
@@ -238,7 +243,21 @@ def format_msgs(
                         )
                     )
                 output += f"```{block.rstrip()}\n```"
-        outputs.append(f"{userprefix}: {output.rstrip()}")
+
+        status_emoji = ""
+        if msg.role == "system":
+            first_line = msg.content.split("\n", 1)[0].lower()
+            first_three_words = first_line.split()[:3]
+            isSuccess = first_line.startswith(("saved", "appended")) or any(
+                word in ["success", "successfully"] for word in first_three_words
+            )
+            isError = first_line.startswith(("error", "failed"))
+            if isSuccess:
+                status_emoji = "✅ "
+            elif isError:
+                status_emoji = "❌ "
+
+        outputs.append(f"{userprefix}: {status_emoji}{output.rstrip()}")
     return outputs
 
 

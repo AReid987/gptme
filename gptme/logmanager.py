@@ -19,9 +19,9 @@ from typing import (
 
 from rich import print
 
+from .config import ChatConfig, get_project_config
 from .dirs import get_logs_dir
 from .message import Message, len_tokens, print_msg
-from .prompts import get_prompt
 from .util.context import enrich_messages_with_context
 from .util.reduce import limit_log, reduce_log
 
@@ -90,7 +90,7 @@ class LogManager:
             fpath = TemporaryDirectory().name
             logger.warning(f"No logfile specified, using tmpfile at {fpath}")
             self.logdir = Path(fpath)
-        self.name = self.logdir.name
+        self.chat_id = self.logdir.name
 
         # Create and optionally lock the directory
         self.logdir.mkdir(parents=True, exist_ok=True)
@@ -154,8 +154,14 @@ class LogManager:
     @property
     def logfile(self) -> Path:
         if self.current_branch == "main":
-            return get_logs_dir() / self.name / "conversation.jsonl"
+            return get_logs_dir() / self.chat_id / "conversation.jsonl"
         return self.logdir / "branches" / f"{self.current_branch}.jsonl"
+
+    @property
+    def name(self) -> str:
+        """Get the user-friendly display name from ChatConfig, fallback to chat_id."""
+        chat_config = ChatConfig.from_logdir(self.logdir)
+        return chat_config.name or self.chat_id
 
     def append(self, msg: Message) -> None:
         """Appends a message to the log, writes the log, prints the message."""
@@ -263,7 +269,7 @@ class LogManager:
                 raise FileNotFoundError(f"Could not find logfile {logfile}")
 
         log = Log.read_jsonl(logfile)
-        msgs = log.messages or initial_msgs or [get_prompt()]
+        msgs = log.messages or initial_msgs or []
         return cls(msgs, logdir=logdir, branch=branch, lock=lock, **kwargs)
 
     def branch(self, name: str) -> None:
@@ -303,39 +309,22 @@ class LogManager:
         else:
             return None
 
-    def rename(self, name: str, keep_date=False) -> None:
-        """
-        Rename the conversation.
-        Renames the folder containing the conversation and its branches.
-
-        If keep_date is True, we will keep the date part of conversation folder name ("2021-08-01-some-name")
-        If you want to keep the old log, use fork()
-        """
-        if keep_date:
-            name = f"{self.logfile.parent.name[:10]}-{name}"
-
-        logsdir = get_logs_dir()
-        new_logdir = logsdir / name
-        if new_logdir.exists():
-            raise FileExistsError(f"Conversation {name} already exists.")
-        self.name = name
-        self.logdir.mkdir(parents=True, exist_ok=True)
-        self.logdir.rename(logsdir / self.name)
-        self.logdir = logsdir / self.name
-
     def fork(self, name: str) -> None:
         """
         Copy the conversation folder to a new name.
         """
         self.write()
         logsdir = get_logs_dir()
-        shutil.copytree(self.logfile.parent, logsdir / name)
+        shutil.copytree(self.logfile.parent, logsdir / name, symlinks=True)
         self.logdir = logsdir / name
+        self.chat_id = name
         self.write()
 
     def to_dict(self, branches=False) -> dict:
         """Returns a dict representation of the log."""
         d: dict[str, Any] = {
+            "id": self.chat_id,
+            "name": self.name,
             "log": [msg.to_dict() for msg in self.log],
             "logfile": str(self.logfile),
         }
@@ -356,7 +345,8 @@ def prepare_messages(
     - Enhances it with context such as file contents
     - Transforms it to the format expected by LLM providers
     """
-    from .llm.models import get_model  # fmt: skip
+
+    from gptme.llm.models import get_default_model  # fmt: skip
 
     # Enrich with enabled context enhancements (RAG, fresh context)
     msgs = enrich_messages_with_context(msgs, workspace)
@@ -364,7 +354,8 @@ def prepare_messages(
     # Then reduce and limit as before
     msgs_reduced = list(reduce_log(msgs))
 
-    model = get_model()
+    model = get_default_model()
+    assert model is not None, "No model loaded"
     if (len_from := len_tokens(msgs, model.model)) != (
         len_to := len_tokens(msgs_reduced, model.model)
     ):
@@ -391,16 +382,20 @@ def _conversation_files() -> list[Path]:
 class ConversationMeta:
     """Metadata about a conversation."""
 
+    id: str
     name: str
     path: str
     created: float
     modified: float
     messages: int
     branches: int
+    workspace: str
+    agent_name: str | None = None
+    agent_path: str | None = None
 
     def format(self, metadata=False) -> str:
         """Format conversation metadata for display."""
-        output = f"{self.name}"
+        output = f"{self.name} (id: {self.id})"
         if metadata:
             output += f"\nMessages: {self.messages}"
             output += f"\nCreated:  {datetime.fromtimestamp(self.created)}"
@@ -419,21 +414,38 @@ def get_conversations() -> Generator[ConversationMeta, None, None]:
         assert len(log) <= 1
         modified = conv_fn.stat().st_mtime
         first_timestamp = log[0].timestamp.timestamp() if log else modified
+        # Try to get display name from ChatConfig, fallback to folder name
+        conv_id = conv_fn.parent.name
+        chat_config = ChatConfig.from_logdir(conv_fn.parent)
+        display_name = chat_config.name or conv_id
+
+        agent_path = chat_config.agent
+        agent_project_config = get_project_config(agent_path) if agent_path else None
+        agent_name = (
+            agent_project_config.agent.name
+            if agent_project_config and agent_project_config.agent
+            else None
+        )
+
         yield ConversationMeta(
-            name=f"{conv_fn.parent.name}",
+            id=conv_id,
+            name=display_name,
             path=str(conv_fn),
             created=first_timestamp,
             modified=modified,
             messages=len_msgs,
             branches=1 + len(list(conv_fn.parent.glob("branches/*.jsonl"))),
+            workspace=str(chat_config.workspace),
+            agent_name=agent_name,
+            agent_path=str(agent_path) if agent_path else None,
         )
 
 
 def get_user_conversations() -> Generator[ConversationMeta, None, None]:
     """Returns all user conversations, excluding ones used for testing, evals, etc."""
     for conv in get_conversations():
-        if any(conv.name.startswith(prefix) for prefix in ["tmp", "test-"]) or any(
-            substr in conv.name for substr in ["gptme-evals-"]
+        if any(conv.id.startswith(prefix) for prefix in ["tmp", "test-"]) or any(
+            substr in conv.id for substr in ["gptme-evals-"]
         ):
             continue
         yield conv

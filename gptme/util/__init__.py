@@ -6,8 +6,6 @@ import functools
 import logging
 import re
 import shutil
-import subprocess
-import sys
 import textwrap
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -147,12 +145,6 @@ def transform_examples_to_chat_directives(s: str, strict=False) -> str:
     return s
 
 
-def print_bell():
-    """Ring the terminal bell."""
-    sys.stdout.write("\a")
-    sys.stdout.flush()
-
-
 @lru_cache
 def _is_sphinx_build() -> bool:
     """Check if the code is being executed in a Sphinx build."""
@@ -201,12 +193,12 @@ def document_prompt_function(*args, **kwargs):
     return decorator
 
 
-def path_with_tilde(path: Path) -> str:
+def path_with_tilde(path: Path) -> Path:
     home = str(Path.home())
     path_str = str(path)
     if path_str.startswith(home):
-        return path_str.replace(home, "~", 1)
-    return path_str
+        return Path(path_str.replace(home, "~", 1))
+    return path
 
 
 @functools.lru_cache
@@ -216,17 +208,3 @@ def get_installed_programs(candidates: tuple[str, ...]) -> set[str]:
         if shutil.which(candidate) is not None:
             installed.add(candidate)
     return installed
-
-
-def get_project_dir() -> Path | None:
-    try:
-        projectdir = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        return Path(projectdir)
-    except subprocess.CalledProcessError:
-        logger.debug("Unable to determine Git repository root.")
-        return None

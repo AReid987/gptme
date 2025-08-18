@@ -57,6 +57,11 @@ Here we will briefly introduce some we like, along with their key features.
      - Coding
      - Free
      - ✅
+   * - OpenHands
+     - CLI/Web
+     - General purpose
+     - Free
+     - ✅
    * - Lovable.dev
      - Web app
      - Frontend
@@ -101,10 +106,12 @@ Key features:
 - Extensible tool system
 - Highly customizable, aims to be simple to modify
 
+First commit: March 24, 2023.
+
 Aider
 ^^^^^
 
-Aider is AI pair programming in your terminal.
+`Aider <https://aider.chat/>`_ is AI pair programming in your terminal.
 
 Key features:
 
@@ -112,13 +119,16 @@ Key features:
 - Code editing capabilities
 - Conversation history
 - Customizable prompts
+- Builds a code map for context
 - Scores highly on SWE-Bench
 
 Differences to gptme:
 
 - gptme is less git-commit focused
-- gptme is more general-purpose?
-- gptme has wider array of tools?
+- gptme is more general-purpose
+- gptme has wider array of tools
+
+First commit: April 4, 2023.
 
 Moatless Tools
 ^^^^^^^^^^^^^^
@@ -132,16 +142,40 @@ Key features:
 - Focus on specific development workflows
 - Scores highly on SWE-Bench
 
+OpenHands
+^^^^^^^^^
+
+`OpenHands <https://github.com/All-Hands-AI/OpenHands>`_ (formerly OpenDevin) is a leading open-source platform for software development agents, with impressive performance on benchmarks and a large community.
+
+Key features:
+
+- Leading performance on SWE-bench (>50% score)
+- Can do anything a human developer can: write code, run commands, browse web
+- Support for multiple LLM providers
+- Both CLI and web interface
+- Docker-based sandboxed execution
+- Active development and large community (46.9k stars)
+
+Differences to gptme:
+
+- More focused on software development
+- Has web UI in addition to CLI
+- Larger community and more active development
+- Docker-based sandboxing vs gptme's direct execution
+
+First commit: March 13, 2024.
+
 Lovable.dev
 ^^^^^^^^^^^
 
-`lovable.dev <https://lovable.dev>`_ (previously `GPT Engineer`) lets you build webapps fast by just prompting.
+`lovable.dev <https://lovable.dev>`_ (previously `GPT Engineer.app <https://gptengineer.app>`_) lets you build webapps fast using natural language.
 
 Key features:
 
 - Builds frontends with ease, just by prompting
 - LLM-powered no-code editor for frontends
 - Git/GitHub integration, ability to import projects
+- Supabase integration for backend support
 
 Differences to gptme:
 
@@ -151,33 +185,96 @@ Differences to gptme:
 - gptme is far from as good at building frontends
 - gptme is not no-code, you still need to select your context yourself
 
-Disclaimer: gptme author has worked on this project too.
+Disclaimer: gptme author Erik was an early hire at Lovable.
 
 Cursor
 ^^^^^^
 
 If you are a VSCode user who doesn't mind using a fork, this seems to be it.
 
+Key features:
+
+- AI native IDE
+- Git checkpointing
+- Great tab completion ("Babble", from `acquiring Supermaven <https://www.coplay.dev/blog/a-brief-history-of-cursor-s-tab-completion>`_)
+
 Differences to gptme:
 
 - gptme is in-terminal instead of in-vscode-fork
 - gptme is extensible with tools, more general-purpose
 
-Claude Desktop
-^^^^^^^^^^^^^^
+  - Less true now that Cursor supports MCP
 
-Claude Desktop is...
+Cline
+^^^^^
 
+`Cline <https://cline.bot/>`_ is a coding agent running as a VSCode extension. Similar to Cursor, but open-source and not a full VSCode fork.
 
-Claude Projects
-^^^^^^^^^^^^^^^
-
-Claude projects let users upload their files and chat with them. It requires a Claude subscription.
+It also has a fork called `Roo Code <https://github.com/RooVetGit/Roo-Code>`_ (prev Roo Cline).
 
 
-ChatGPT Code Interpreter
-^^^^^^^^^^^^^^^^^^^^^^^^
+Claude
+^^^^^^
 
-This was one of the early inspirations for gptme, a local-first alternative to ChatGPT's Code Interpreter, giving the LLM access to your terminal and local files.
+Anthropic's Claude has gotten popular due to its excellent coding capabilities. It has also championed MCP as a way to extend its capabilities and solve the n-to-m problem of tool clients (Claude Desktop, Cursor) and servers (browser, shell, python).
+
+.. https://docs.anthropic.com/en/release-notes/claude-apps
+
+.. rubric:: Projects
+
+Claude Projects lets users upload their files and chat with them. It requires a Claude subscription.
+
+Released Jun 25, 2024.
+
+.. rubric:: Artifacts
+
+Claude Artifacts allows users to directly preview certain content, like HTML and React components, allowing to build small web apps with Claude.
+
+It is like a mini-version of Lovable.dev.
+
+Released Aug 27, 2024.
+
+.. rubric:: Desktop
+
+Claude Desktop is a desktop client for Claude.
+
+It supports MCP, allowing for a wide array of tools and resources to be used with it. (gptme also intends to support MCP)
+
+Released October 31st, 2024.
+
+.. rubric:: Code
+
+Claude Code is a "is an agentic coding tool that lives in your terminal, understands your codebase, and helps you code faster through natural language commands".
+
+It is pretty much a full-on clone of gptme, with MCP support. Unlike gptme, it is not open-source (and they have `no such plans <https://github.com/anthropics/claude-code/issues/59>`_.
+
+We have not made a thorough comparison yet. While users we asked have said they still prefer gptme, they acknowledge Claude Code has certain advantages which gptme could learn from.
+
+Released February 24, 2025.
+
+ChatGPT
+^^^^^^^
+
+.. rubric:: Code Interpreter
+
+ChatGPT's Code Interpreter was one of the early inspirations for gptme as an open-source and local-first alternative, giving the LLM access to your terminal and local files.
 
 There's not much to compare here anymore, as gptme has evolved a lot since then (while Code Interpreter hasn't), but it's worth mentioning as it was one of the first projects in this space.
+
+Released July 6, 2023.
+
+.. rubric:: Canvas
+
+ChatGPT Canvas was OpenAI's response to Claude Artifacts (released ~1 month before).
+
+Released October 3, 2024.
+
+.. rubric:: Codex
+
+`Codex <https://github.com/openai/codex>`_ is a "lightweight coding agent that runs in your terminal".
+
+It was OpenAI's response to Claude Code (released ~2 months before). Unlike Claude Code, it is open-source.
+
+Released April 16th, 2025.
+
+(not to be confused with OpenAI's earlier Codex model)

@@ -2,8 +2,10 @@
 Gives the assistant the ability to save whole files, or append to them.
 """
 
+import re
 from collections.abc import Generator
 from pathlib import Path
+from typing import Literal
 
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
@@ -84,11 +86,22 @@ def preview_append(content: str, path: Path | None) -> str | None:
     return preview_save(new, path)
 
 
+# Regex for detecting placeholder lines like "# ... rest of content" or "// ... content here"
+re_placeholder = re.compile(r"^\s*(#|//|\"{3})\s*\.{3}.*$", re.MULTILINE)
+
+
+def check_for_placeholders(content: str) -> bool:
+    """Check if content contains placeholder lines."""
+    return bool(re_placeholder.search(content))
+
+
 def execute_save_impl(
     content: str, path: Path | None, confirm: ConfirmFunc
 ) -> Generator[Message, None, None]:
     """Actual save implementation."""
     assert path
+    path_display = path
+    path = path.expanduser()
 
     # Ensure content ends with newline
     if not content.endswith("\n"):
@@ -96,13 +109,13 @@ def execute_save_impl(
 
     # Check if file exists
     if path.exists():
-        if not confirm("File exists, overwrite?"):
+        if not confirm(f"File {path_display} exists, overwrite?"):
             yield Message("system", "Save aborted: user refused to overwrite the file.")
             return
 
     # Check if folder exists
     if not path.parent.exists():
-        if not confirm("Folder doesn't exist, create it?"):
+        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
             yield Message(
                 "system", "Save aborted: user refused to create a missing folder."
             )
@@ -112,7 +125,7 @@ def execute_save_impl(
     # Save the file
     with open(path, "w") as f:
         f.write(content)
-    yield Message("system", f"Saved to {path}")
+    yield Message("system", f"Saved to {path_display}")
 
 
 def execute_append_impl(
@@ -122,6 +135,17 @@ def execute_append_impl(
     assert path
     path_display = path
     path = path.expanduser()
+
+    # Check if folder exists first
+    if not path.parent.exists():
+        if not confirm(f"Folder {path_display.parent} doesn't exist, create it?"):
+            yield Message(
+                "system", "Append aborted: user refused to create a missing folder."
+            )
+            return
+        path.parent.mkdir(parents=True)
+
+    # Then check if file exists
     if not path.exists():
         if not confirm(f"File {path_display} doesn't exist, create it?"):
             yield Message(
@@ -129,19 +153,79 @@ def execute_append_impl(
                 "Append aborted: user refused to create the missing destination file.",
             )
             return
+        path.touch()
 
-    # strip leading newlines
-    # content = content.lstrip("\n")
-    # ensure it ends with a newline
+    # Ensure content ends with newline
     if not content.endswith("\n"):
         content += "\n"
 
+    # Add newline before content if existing file doesn't end with one
     before = path.read_text()
-    if not before.endswith("\n"):
+    if before and not before.endswith("\n"):
         content = "\n" + content
+
     with open(path, "a") as f:
         f.write(content)
     yield Message("system", f"Appended to {path_display}")
+
+
+def _validate_and_execute(
+    code: str | None,
+    args: list[str] | None,
+    kwargs: dict[str, str] | None,
+    confirm: ConfirmFunc,
+    operation: Literal["save", "append"],
+) -> Generator[Message, None, None]:
+    """Common validation and execution logic for save and append operations."""
+    # Get content from kwargs if available (tool format), otherwise use code (markdown format)
+    content = kwargs.get("content") if kwargs else None
+    if not content:
+        content = code
+
+    if not content:
+        yield Message("system", "No content provided")
+        return
+
+    # Use content instead of code for the rest of the function
+    code = content
+
+    if check_for_placeholders(code):
+        action = "Save" if operation == "save" else "Append"
+        yield Message(
+            "system",
+            f"{action} aborted: Content contains placeholder lines (e.g. '# ...' or '// ...'). "
+            "Please provide the complete content"
+            + (
+                ""
+                if operation == "append"
+                else " or use the patch tool for partial changes"
+            )
+            + ".",
+        )
+        return
+
+    path = get_path(code, args, kwargs)
+    if not path:
+        yield Message("system", "No path provided")
+        return
+
+    preview_lang = "diff" if path.exists() else None
+    confirm_msg = f"Save to {path}?" if operation == "save" else f"Append to {path}?"
+    execute_fn = execute_save_impl if operation == "save" else execute_append_impl
+    preview_fn = preview_save if operation == "save" else preview_append
+
+    yield from execute_with_confirmation(
+        code,
+        args,
+        kwargs,
+        confirm,
+        execute_fn=execute_fn,
+        get_path_fn=get_path,
+        preview_fn=preview_fn,
+        preview_lang=preview_lang,
+        confirm_msg=confirm_msg,
+        allow_edit=True,
+    )
 
 
 def execute_save(
@@ -151,18 +235,7 @@ def execute_save(
     confirm: ConfirmFunc,
 ) -> Generator[Message, None, None]:
     """Save code to a file."""
-    yield from execute_with_confirmation(
-        code,
-        args,
-        kwargs,
-        confirm,
-        execute_fn=execute_save_impl,
-        get_path_fn=get_path,
-        preview_fn=preview_save,
-        preview_lang="diff" if get_path(code, args, kwargs).exists() else None,
-        confirm_msg=f"Save to {get_path(code, args, kwargs)}?",
-        allow_edit=True,
-    )
+    yield from _validate_and_execute(code, args, kwargs, confirm, "save")
 
 
 def execute_append(
@@ -172,18 +245,7 @@ def execute_append(
     confirm: ConfirmFunc,
 ) -> Generator[Message, None, None]:
     """Append code to a file."""
-    yield from execute_with_confirmation(
-        code,
-        args,
-        kwargs,
-        confirm,
-        execute_fn=execute_append_impl,
-        get_path_fn=get_path,
-        preview_fn=preview_append,
-        preview_lang="diff",
-        confirm_msg=f"Append to {get_path(code, args, kwargs)}?",
-        allow_edit=True,
-    )
+    yield from _validate_and_execute(code, args, kwargs, confirm, "append")
 
 
 tool_save = ToolSpec(

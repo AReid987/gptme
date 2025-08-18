@@ -7,19 +7,23 @@ import sys
 import termios
 from collections.abc import Callable, Generator
 from pathlib import Path
+from textwrap import wrap
 
 from rich import print
 from rich.console import Console
+from rich.style import Style
 from rich.syntax import Syntax
 
 from ..message import Message
 from ..tools import ConfirmFunc
-from . import print_bell
+from .sound import print_bell
 from .clipboard import copy, set_copytext
 from .prompt import get_prompt_session
+from .terminal import terminal_state_title
 from .useredit import edit_text_with_editor
 
 console = Console(log_path=False)
+
 
 # Global state
 override_auto = False
@@ -110,14 +114,32 @@ def ask_execute(question="Execute code?", default=True) -> bool:
     choicestr += "/?"
     choicestr += "]"
 
-    session = get_prompt_session()
-    answer = (
-        session.prompt(
-            [("bold fg:ansiyellow bg:red", f" {question} {choicestr} "), ("", " ")],
+    with terminal_state_title("❓ waiting for confirmation"):
+        session = get_prompt_session()
+
+        prompt = f"{question} {choicestr}"
+
+        style_rich = "bold yellow on red"
+        style_prompt_toolkit = "bold fg:ansiyellow bg:ansired"
+
+        lines = wrap(prompt, width=console.width - 2)
+
+        # print pre-prompt lines
+        # we do this because of https://github.com/gptme/gptme/issues/498
+        if len(lines) > 1:
+            for line in lines[:-1]:
+                console.print(" " + line.strip() + " ", style=Style.parse(style_rich))
+
+        answer = (
+            session.prompt(
+                [
+                    (style_prompt_toolkit, " " + lines[-1].strip() + " "),
+                    ("", " "),
+                ]
+            )
+            .lower()
+            .strip()
         )
-        .lower()
-        .strip()
-    )
 
     if not override_auto:
         if copiable and answer == "c":

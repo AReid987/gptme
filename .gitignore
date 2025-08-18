@@ -1,6 +1,4 @@
-.env*
-.clean
-
+# venvs
 venv
 .venv
 
@@ -8,14 +6,27 @@ projects
 demos
 eval[_-]results*
 
+# `tree --gitignore` wont handle the [_-] above
+eval-results*
+eval_results*
+
+# git worktrees for dev/ branches
+dev/
+
 # logs
 *.log
-*logs*
+*logs/
+logs*
 
 # fetched by make
 scripts/build_changelog.py
 
+# media files need to be force-fully added to not pollute the repo
+media/
+
 # build/test/prof/cache
+build
+dist
 prof
 tests/output
 docs/_build
@@ -24,6 +35,11 @@ coverage.xml
 htmlcov
 junit.xml
 .*cache
+.cursor
+
+# secrets
+.env*
+*.env
 
 # filetypes
 *.csv
@@ -32,16 +48,19 @@ junit.xml
 *.cast
 *.png
 .aider*
-.env
+.clean
 
 # Python-generated files
 __pycache__/
 *.py[oc]
-build/
-dist/
 wheels/
 *.egg-info
 
-# Virtual environments
-.venv
+# if you choose to keep ~/.config/gptme/config.toml in the repo
+config.toml
 
+# MacOS
+.DS_Store
+
+# VSCode
+.vscode

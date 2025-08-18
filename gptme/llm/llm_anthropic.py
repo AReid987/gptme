@@ -1,9 +1,8 @@
-import base64
 import logging
+import os
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from functools import wraps
-from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -11,23 +10,61 @@ from typing import (
     TypedDict,
     cast,
 )
-from collections.abc import Iterable
 
 from ..constants import TEMPERATURE, TOP_P
 from ..message import Message, msgs2dicts
-from ..tools.base import Parameter, ToolSpec, ToolUse
+from ..tools.base import ToolSpec
+from .models import ModelMeta, get_model
+from .utils import (
+    extract_tool_uses_from_assistant_message,
+    parameters2dict,
+    process_image_file,
+)
 
 if TYPE_CHECKING:
     # noreorder
     import anthropic.types  # fmt: skip
     from anthropic import Anthropic  # fmt: skip
 
-
 logger = logging.getLogger(__name__)
 
 _anthropic: "Anthropic | None" = None
+_is_proxy: bool = False
 
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif"]
+
+def _should_use_thinking(model_meta: ModelMeta, tools: list[ToolSpec] | None) -> bool:
+    # Support environment variable to override reasoning behavior
+    env_reasoning = os.environ.get("GPTME_REASONING")
+    if env_reasoning and env_reasoning.lower() in ("1", "true", "yes"):
+        return True
+    elif env_reasoning and env_reasoning.lower() in ("0", "false", "no"):
+        return False
+
+    # Only enable thinking for supported models and when not using `tool` format
+    if not model_meta.supports_reasoning:
+        return False
+    if tools:
+        # FIXME: support this by adhering to anthropic's signature restrictions
+        logger.warning("Tool format `tool` is not supported with reasoning yet.")
+        return False
+    return True
+
+
+def _handle_anthropic_overloaded(e, attempt, max_retries, base_delay):
+    """Handle Anthropic API overloaded errors with exponential backoff."""
+    from anthropic import APIStatusError  # fmt: skip
+
+    if (
+        not isinstance(e, APIStatusError)
+        or e.status_code != 503
+        or attempt == max_retries - 1
+    ):
+        raise e
+    delay = base_delay * (2**attempt)
+    logger.warning(
+        f"Anthropic API overloaded, retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
+    )
+    time.sleep(delay)
 
 
 def retry_on_overloaded(max_retries: int = 5, base_delay: float = 1.0):
@@ -36,19 +73,11 @@ def retry_on_overloaded(max_retries: int = 5, base_delay: float = 1.0):
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            from anthropic import APIStatusError  # fmt: skip
-
             for attempt in range(max_retries):
                 try:
                     return func(*args, **kwargs)
-                except APIStatusError as e:
-                    if e.status_code != 503 or attempt == max_retries - 1:
-                        raise
-                    delay = base_delay * (2**attempt)
-                    logger.warning(
-                        f"Anthropic API overloaded, retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
-                    )
-                    time.sleep(delay)
+                except Exception as e:
+                    _handle_anthropic_overloaded(e, attempt, max_retries, base_delay)
 
         return wrapper
 
@@ -61,20 +90,12 @@ def retry_generator_on_overloaded(max_retries: int = 5, base_delay: float = 1.0)
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            from anthropic import APIStatusError  # fmt: skip
-
             for attempt in range(max_retries):
                 try:
                     yield from func(*args, **kwargs)
                     break  # If generator completes successfully, exit retry loop
-                except APIStatusError as e:
-                    if e.status_code != 503 or attempt == max_retries - 1:
-                        raise
-                    delay = base_delay * (2**attempt)
-                    logger.warning(
-                        f"Anthropic API overloaded, retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
-                    )
-                    time.sleep(delay)
+                except Exception as e:
+                    _handle_anthropic_overloaded(e, attempt, max_retries, base_delay)
 
         return wrapper
 
@@ -82,14 +103,18 @@ def retry_generator_on_overloaded(max_retries: int = 5, base_delay: float = 1.0)
 
 
 def init(config):
-    global _anthropic
-    api_key = config.get_env_required("ANTHROPIC_API_KEY")
+    global _anthropic, _is_proxy
+    proxy_url = config.get_env("LLM_PROXY_URL", None)
+    proxy_key = config.get_env("LLM_PROXY_API_KEY")
+    api_key = proxy_key or config.get_env_required("ANTHROPIC_API_KEY")
     from anthropic import Anthropic  # fmt: skip
 
     _anthropic = Anthropic(
         api_key=api_key,
         max_retries=5,
+        base_url=proxy_url or None,
     )
+    _is_proxy = proxy_url is not None
 
 
 def get_client() -> "Anthropic | None":
@@ -108,15 +133,26 @@ def chat(messages: list[Message], model: str, tools: list[ToolSpec] | None) -> s
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
         messages, tools
     )
+    api_model = f"anthropic/{model}" if _is_proxy else model
+
+    model_meta = get_model(f"anthropic/{model}")
+    use_thinking = _should_use_thinking(model_meta, tools)
+    thinking_budget = int(os.environ.get("GPTME_THINKING_BUDGET", "16000"))
+    max_tokens = model_meta.max_output or 4096
 
     response = _anthropic.messages.create(
-        model=model,
+        model=api_model,
         messages=messages_dicts,
         system=system_messages,
-        temperature=TEMPERATURE,
-        top_p=TOP_P,
-        max_tokens=4096,
+        temperature=TEMPERATURE if not use_thinking else 1,
+        top_p=TOP_P if not use_thinking else NOT_GIVEN,
+        max_tokens=max_tokens,
         tools=tools_dict if tools_dict else NOT_GIVEN,
+        thinking=(
+            {"type": "enabled", "budget_tokens": thinking_budget}
+            if use_thinking
+            else NOT_GIVEN
+        ),
     )
     content = response.content
     logger.debug(response.usage)
@@ -125,6 +161,8 @@ def chat(messages: list[Message], model: str, tools: list[ToolSpec] | None) -> s
     for block in content:
         if block.type == "text":
             parsed_block.append(block.text)
+        elif block.type == "thinking":
+            parsed_block.append(f"<think>\n{block.thinking}\n</think>")
         elif block.type == "tool_use":
             parsed_block.append(f"\n@{block.name}({block.id}): {block.input}")
         else:
@@ -144,15 +182,27 @@ def stream(
     messages_dicts, system_messages, tools_dict = _prepare_messages_for_api(
         messages, tools
     )
+    api_model = f"anthropic/{model}" if _is_proxy else model
+
+    model_meta = get_model(f"anthropic/{model}")
+    use_thinking = _should_use_thinking(model_meta, tools)
+    # Use the same configurable thinking budget as chat()
+    thinking_budget = int(os.environ.get("GPTME_THINKING_BUDGET", "16000"))
+    max_tokens = model_meta.max_output or 4096
 
     with _anthropic.messages.stream(
-        model=model,
+        model=api_model,
         messages=messages_dicts,
         system=system_messages,
-        temperature=TEMPERATURE,
-        top_p=TOP_P,
-        max_tokens=4096,
+        temperature=TEMPERATURE if not use_thinking else 1,
+        top_p=TOP_P if not use_thinking else NOT_GIVEN,
+        max_tokens=max_tokens,
         tools=tools_dict if tools_dict else NOT_GIVEN,
+        thinking=(
+            {"type": "enabled", "budget_tokens": thinking_budget}
+            if use_thinking
+            else NOT_GIVEN
+        ),
     ) as stream:
         for chunk in stream:
             match chunk.type:
@@ -162,6 +212,10 @@ def stream(
                     if isinstance(block, anthropic.types.ToolUseBlock):
                         tool_use = block
                         yield f"\n@{tool_use.name}({tool_use.id}): "
+                    elif isinstance(block, anthropic.types.ThinkingBlock):
+                        yield "<think>\n"
+                    elif isinstance(block, anthropic.types.RedactedThinkingBlock):
+                        yield "<think redacted>\n"
                     elif isinstance(block, anthropic.types.TextBlock):
                         if block.text:
                             logger.warning("unexpected text block: %s", block.text)
@@ -172,12 +226,28 @@ def stream(
                     delta = chunk.delta
                     if isinstance(delta, anthropic.types.TextDelta):
                         yield delta.text
+                    elif isinstance(delta, anthropic.types.ThinkingDelta):
+                        yield delta.thinking
                     elif isinstance(delta, anthropic.types.InputJSONDelta):
                         yield delta.partial_json
+                    elif isinstance(delta, anthropic.types.SignatureDelta):
+                        # delta.signature
+                        pass
                     else:
                         logger.warning("Unknown delta type: %s", delta)
                 case "content_block_stop":
-                    pass
+                    stop_chunk = cast(anthropic.types.ContentBlockStopEvent, chunk)
+                    stop_block = stop_chunk.content_block  # type: ignore
+                    if isinstance(stop_block, anthropic.types.TextBlock):
+                        pass
+                    elif isinstance(stop_block, anthropic.types.ToolUseBlock):
+                        pass
+                    elif isinstance(stop_block, anthropic.types.ThinkingBlock):
+                        yield "\n</think>\n\n"
+                    elif isinstance(stop_block, anthropic.types.RedactedThinkingBlock):
+                        yield "\n</think redacted>\n\n"
+                    else:
+                        logger.warning("Unknown stop block: %s", stop_block)
                 case "text":
                     # full text message
                     pass
@@ -213,66 +283,32 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
         # Find tool_use occurrences and format them as expected
         elif message["role"] == "assistant":
             modified_message = dict(message)
-            text = ""
-            content = []
 
-            # Some content are text, some are list
-            if isinstance(message["content"], list):
-                message_parts = message["content"]
-            else:
-                message_parts = [{"type": "text", "text": message["content"]}]
+            content_parts, tool_uses = extract_tool_uses_from_assistant_message(
+                message["content"], tool_format_override="tool"
+            )
 
-            for message_part in message_parts:
-                if message_part["type"] != "text":
-                    content.append(message_part)
-                    continue
+            # Add tool uses in Anthropic format
+            for tooluse in tool_uses:
+                content_parts.append(
+                    {
+                        "type": "tool_use",
+                        "id": tooluse.call_id or "",
+                        "name": tooluse.tool,
+                        "input": tooluse.kwargs or {},
+                    }
+                )
 
-                # For a message part of type `text`` we try to extract the tool_uses
-                # We search line by line to stop as soon as we have a tool call
-                # It makes it easier to split in multiple parts.
-                for line in message_part["text"].split("\n"):
-                    text += line + "\n"
-
-                    tooluses = [
-                        tooluse
-                        for tooluse in ToolUse.iter_from_content(text)
-                        if tooluse.is_runnable
-                    ]
-                    if not tooluses:
-                        continue
-
-                    # At that point we should always have exactly one tooluse
-                    # Because we remove the previous ones as soon as we encounter
-                    # them so we can't have more.
-                    assert len(tooluses) == 1
-                    tooluse = tooluses[0]
-                    # We only want to add a tool call if we have a call_id which
-                    # means it is a tool response
-                    if tooluse.call_id:
-                        before_tool = text[: tooluse.start]
-
-                        if before_tool:
-                            content.append({"type": "text", "text": before_tool})
-
-                        content.append(
-                            {
-                                "type": "tool_use",
-                                "id": tooluse.call_id or "",
-                                "name": tooluse.tool,
-                                "input": tooluse.kwargs or {},
-                            }
-                        )
-                    else:
-                        content.append({"type": "text", "text": text})
-                    # The text is emptied to start over with the next lines if any.
-                    text = ""
-
-            if content:
-                modified_message["content"] = content
+            if content_parts:
+                modified_message["content"] = content_parts
 
             yield modified_message
         else:
             yield message
+
+
+# File extensions allowed for image uploads
+ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif"]
 
 
 def _process_file(message_dict: dict) -> dict:
@@ -286,39 +322,11 @@ def _process_file(message_dict: dict) -> dict:
     )
 
     for f in message_dict.pop("files", []):
-        f = Path(f).expanduser()
-        ext = f.suffix[1:]
-        if ext not in ALLOWED_FILE_EXTS:
-            logger.warning("Unsupported file type: %s", ext)
-            continue
-        if ext == "jpg":
-            ext = "jpeg"
-        media_type = f"image/{ext}"
-
-        content.append(
-            {
-                "type": "text",
-                "text": f"![{f.name}]({f.name}):",
-            }
-        )
-
-        # read file
-        data_bytes = f.read_bytes()
-        data = base64.b64encode(data_bytes).decode("utf-8")
-
-        # check that the file is not too large
-        # anthropic limit is 5MB, seems to measure the base64-encoded size instead of raw bytes
-        # TODO: use compression to reduce file size
-        # print(f"{len(data)=}")
-        if len(data) > 5 * 1_024 * 1_024:
-            content.append(
-                {
-                    "type": "text",
-                    "text": "Image size exceeds 5MB. Please upload a smaller image.",
-                }
-            )
+        result = process_image_file(f, content, max_size_mb=5, expand_user=True)
+        if result is None:
             continue
 
+        data, media_type = result
         content.append(
             {
                 "type": "image",
@@ -405,23 +413,6 @@ def _transform_system_messages(
     return messages, system_messages
 
 
-def _parameters2dict(parameters: list[Parameter]) -> dict[str, object]:
-    required = []
-    properties = {}
-
-    for param in parameters:
-        if param.required:
-            required.append(param.name)
-        properties[param.name] = {"type": param.type, "description": param.description}
-
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": False,
-    }
-
-
 def _spec2tool(
     spec: ToolSpec,
 ) -> "anthropic.types.ToolParam":
@@ -433,7 +424,7 @@ def _spec2tool(
     return {
         "name": name,
         "description": spec.get_instructions("tool"),
-        "input_schema": _parameters2dict(spec.parameters),
+        "input_schema": parameters2dict(spec.parameters),
     }
 
 
@@ -497,6 +488,14 @@ def _prepare_messages_for_api(
                 content_parts.append(part)  # type: ignore
             else:
                 content_parts.append({"type": "text", "text": str(part)})
+
+        # Anthropic API rejects messages with trailing whitespace in the last assistant message.
+        # We remove trailing whitespace from all assistant messages to ensure consistent requests for caching.
+        if msg["role"] == "assistant":
+            for item in content_parts:
+                if item.get("type") == "text" and isinstance(item.get("text"), str):
+                    item = cast(anthropic.types.TextBlockParam, item)
+                    item["text"] = item["text"].rstrip()
 
         messages_dicts_new.append({"role": msg["role"], "content": content_parts})
 

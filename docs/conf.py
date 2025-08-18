@@ -4,6 +4,7 @@
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
+
 import re
 from datetime import date
 
@@ -88,23 +89,35 @@ extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.extlinks",
     "sphinx.ext.autosectionlabel",
+    "sphinxcontrib.mermaid",
     "sphinx_click",
     "sphinxcontrib.programoutput",
     "sphinxcontrib.asciinema",
+    "sphinx_sitemap",
+    "sphinx_llms_txt",
 ]
 
+html_baseurl = "https://gptme.org/docs/"  # used to build sitemap
+sitemap_url_scheme = "{link}"
+sitemap_excludes = [
+    "search.html",
+    "genindex.html",
+]
 
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 extlinks = {
-    "issue": ("https://github.com/ErikBjare/gptme/issues/%s", "issue #"),
+    "issue": ("https://github.com/gptme/gptme/issues/%s", "issue #"),
 }
 
 # Prefix each section label with the name of the document it is in, followed by a colon.
 # For example, index:Introduction for a section called Introduction that appears in document index.rst.
 # Useful for avoiding ambiguity when the same section heading appears in different documents.
 autosectionlabel_prefix_document = True
+
+# Only autolabel sections up to a certain depth to avoid conflicts with generated CLI docs
+autosectionlabel_maxdepth = 2
 
 autodoc_typehints_format = "short"
 autodoc_class_signature = "separated"
@@ -115,10 +128,13 @@ nitpick_ignore = [
     ("py:class", "collections.abc.Generator"),
     ("py:class", "collections.abc.Callable"),
     ("py:class", "pathlib.Path"),
+    ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),
     ("py:class", "gptme.tools.python.T"),
     ("py:class", "threading.Thread"),
     ("py:class", "gptme.tools.computer.ScalingSource"),
+    ("py:class", "gptme.config.RagConfig"),
+    ("py:class", "ToolFormat"),
 ]
 
 # -- Options for HTML output -------------------------------------------------
@@ -133,13 +149,13 @@ html_logo = "../media/logo.png"
 html_favicon = "../media/logo.png"
 
 html_theme_options = {
-    "repository_url": "https://github.com/ErikBjare/gptme",
+    "repository_url": "https://github.com/gptme/gptme",
     "path_to_docs": "docs",
     "use_repository_button": True,
     "use_edit_page_button": True,
     # "extra_navbar": """
     # <p>
-    #     Back to <a href="https://github.com/ErikBjare/gptme">GitHub</a>
+    #     Back to <a href="https://github.com/gptme/gptme">GitHub</a>
     # </p>""",
 }
 

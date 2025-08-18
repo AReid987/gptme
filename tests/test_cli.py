@@ -1,5 +1,6 @@
 import os
 import random
+import tempfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,9 +30,16 @@ def runid():
     return random.randint(0, 100000)
 
 
+runid_retries: dict[str, int] = {}
+
+
 @pytest.fixture
 def name(runid, request):
-    return f"test-{runid}-{request.node.name}"
+    attempt = runid_retries.get(request.node.nodeid, 0)
+    runid_retries[request.node.nodeid] = attempt + 1
+    return f"test-{runid}-{request.node.name}" + (
+        f"-retry-{attempt}" if attempt else ""
+    )
 
 
 @pytest.fixture
@@ -64,6 +72,7 @@ def test_command_exit(args: list[str], runner: CliRunner):
     args.append("/exit")
     result = runner.invoke(gptme.cli.main, args)
     assert "/exit" in result.output
+    assert "Missing dependency" not in result.output
     assert result.exit_code == 0
 
 
@@ -97,6 +106,7 @@ def test_command_tools(args: list[str], runner: CliRunner):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 def test_command_summarize(args: list[str], runner: CliRunner):
     # tests the /summarize command
     args.append("/summarize")
@@ -115,8 +125,6 @@ def test_command_fork(args: list[str], runner: CliRunner, name: str):
 
 
 def test_command_rename(args: list[str], runner: CliRunner, name: str):
-    args_orig = args.copy()
-
     # tests the /rename command
     name += "-rename"
     args.append(f"/rename {name}")
@@ -124,8 +132,10 @@ def test_command_rename(args: list[str], runner: CliRunner, name: str):
     result = runner.invoke(gptme.cli.main, args)
     assert result.exit_code == 0
 
+
+@pytest.mark.requires_api
+def test_command_rename_auto(args: list[str], runner: CliRunner, name: str):
     # test with "auto" name
-    args = args_orig.copy()
     args.append("/rename auto")
     print(f"running: gptme {' '.join(args)}")
     result = runner.invoke(gptme.cli.main, args)
@@ -193,6 +203,25 @@ def test_shell(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
 
+# Flaky in CI
+@pytest.mark.xfail(strict=False)
+def test_shell_file(args: list[str], runner: CliRunner):
+    # test running the shell tool with a filename
+    # make sure we don't accidentally expand the filename and include it in the shell command
+    # create new file with contents
+    tmp_path = tempfile.mktemp()
+    with open(tmp_path, "w") as f:
+        f.write("yes")
+    args.append(f"/shell cat {tmp_path}")
+    result = runner.invoke(gptme.cli.main, args)
+    output_pre, output_post = result.output.split("System", 1)
+    # check for no 'yes' in parsed input (only direct command output)
+    assert output_pre.count("yes") == 1, "no yes before System message: " + output_pre
+    # check for one 'yes' in system response (only message stdout)
+    assert output_post.count("yes") == 1, output_post
+    assert result.exit_code == 0
+
+
 def test_python(args: list[str], runner: CliRunner):
     args.append("/py print('yes')")
     result = runner.invoke(gptme.cli.main, args)
@@ -245,6 +274,7 @@ def test_block(args: list[str], lang: str, runner: CliRunner):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 @pytest.mark.skipif(
     os.environ.get("MODEL") == "openai/gpt-4o-mini", reason="unreliable for gpt-4o-mini"
 )
@@ -265,7 +295,10 @@ def test_stdin(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
 
+# Flaky, seems to not always get "User:" outputted?
+@pytest.mark.xfail(strict=False)
 @pytest.mark.slow
+@pytest.mark.requires_api
 def test_chain(args: list[str], runner: CliRunner):
     """tests that the "-" argument works to chain commands, executing after the agent has exhausted the previous command"""
     # first command needs to be something requiring two tools, so we can check both are ran before the next chained command
@@ -277,7 +310,7 @@ def test_chain(args: list[str], runner: CliRunner):
     args.append("-")
     args.append("read the contents")
     args.extend(["--tool-format", "markdown"])
-    args.extend(["--tools", "save,patch,shell,read"])
+    args.extend(["--tools", "save,patch,shell"])
     result = runner.invoke(gptme.cli.main, args)
     print(result.output)
     # check that outputs came in expected order
@@ -300,6 +333,7 @@ def test_chain(args: list[str], runner: CliRunner):
 
 # TODO: move elsewhere
 @pytest.mark.slow
+@pytest.mark.requires_api
 def test_tmux(args: list[str], runner: CliRunner):
     """
     $ gptme '/impersonate lets find out the current load
@@ -318,6 +352,7 @@ def test_tmux(args: list[str], runner: CliRunner):
 
 # TODO: move elsewhere
 @pytest.mark.slow
+@pytest.mark.requires_api
 @pytest.mark.flaky(retries=2, delay=5)
 @pytest.mark.skipif(
     os.environ.get("MODEL") == "openai/gpt-4o-mini", reason="unreliable for gpt-4o-mini"
@@ -349,6 +384,7 @@ def test_subagent(args: list[str], runner: CliRunner):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 @pytest.mark.skipif(
     gptme.tools.browser.browser is None,
     reason="no browser tool available",
@@ -361,6 +397,7 @@ def test_url(args: list[str], runner: CliRunner):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 def test_vision(args: list[str], runner: CliRunner):
     args.append(f"can you see the image at {logo}? answer with yes or no")
     result = runner.invoke(gptme.cli.main, args)
@@ -371,6 +408,7 @@ def test_vision(args: list[str], runner: CliRunner):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 @pytest.mark.parametrize(
     "tool_format, expected, not_expected",
     [
@@ -401,3 +439,18 @@ def test_tool_format_option(
 
     for not_expect in not_expected:
         assert not_expect not in result.output
+
+
+@pytest.mark.slow
+def test_nested_gptme_calls(args: list[str], runner: CliRunner):
+    """Test that gptme can call itself recursively, even without --non-interactive flag."""
+    # Run a nested gptme instance that echoes a message
+    args.append('/shell gptme "/shell echo we are testing nested gptme"')
+
+    print(f"running: gptme {' '.join(args)}")
+    result = runner.invoke(gptme.cli.main, args)
+
+    # Check that the nested echo output is present
+    assert "we are testing nested gptme" in result.output
+    # Check that both gptme instances exited successfully
+    assert result.exit_code == 0

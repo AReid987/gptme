@@ -37,7 +37,7 @@ def test_message_conversion():
 
 
 def test_message_conversion_without_tools():
-    init_tools(allowlist=frozenset(["save"]))
+    init_tools(allowlist=["save"])
 
     messages = [
         Message(role="system", content="Initial Message", pinned=True, hide=True),
@@ -86,7 +86,7 @@ def test_message_conversion_without_tools():
 
 
 def test_message_conversion_with_tools():
-    init_tools(allowlist=frozenset(["save"]))
+    init_tools(allowlist=["save"])
 
     messages = [
         Message(role="system", content="Initial Message", pinned=True, hide=True),
@@ -139,7 +139,7 @@ def test_message_conversion_with_tools():
         {
             "role": "assistant",
             "content": [
-                {"type": "text", "text": "<thinking>\nSomething\n</thinking>\n"},
+                {"type": "text", "text": "<thinking>\nSomething\n</thinking>"},
                 {
                     "type": "tool_use",
                     "id": "tool_call_id",
@@ -168,7 +168,7 @@ def test_message_conversion_with_tools():
 
 
 def test_message_conversion_with_tool_and_non_tool():
-    init_tools(allowlist=frozenset(["save", "shell"]))
+    init_tools(allowlist=["save", "shell"])
 
     messages = [
         Message(role="system", content="Initial Message", pinned=True, hide=True),
@@ -182,7 +182,7 @@ def test_message_conversion_with_tool_and_non_tool():
             role="assistant",
             content=(
                 "The script `hello.py` has been created. "
-                "Run it using the command:\n\n```shell\npython hello.py\n```\n"
+                "Run it using the command:\n\n```shell\npython hello.py\n```"
             ),
         ),
         Message(
@@ -198,8 +198,6 @@ def test_message_conversion_with_tool_and_non_tool():
 
     messages_dicts, _, _ = _prepare_messages_for_api(messages, [tool_save, tool_shell])
 
-    print(messages_dicts)
-
     assert messages_dicts == [
         {
             "role": "user",
@@ -208,13 +206,12 @@ def test_message_conversion_with_tool_and_non_tool():
         {
             "role": "assistant",
             "content": [
-                {"type": "text", "text": "\n"},
                 {
                     "type": "tool_use",
                     "id": "tool_call_id",
                     "name": "save",
                     "input": {"path": "path.txt", "content": "file_content"},
-                },
+                }
             ],
         },
         {
@@ -233,7 +230,7 @@ def test_message_conversion_with_tool_and_non_tool():
             "content": [
                 {
                     "type": "text",
-                    "text": "The script `hello.py` has been created. Run it using the command:\n\n```shell\npython hello.py\n```\n",
+                    "text": "The script `hello.py` has been created. Run it using the command:\n\n```shell\npython hello.py\n```",
                 }
             ],
         },

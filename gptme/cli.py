@@ -10,10 +10,10 @@ from typing import Literal
 import click
 from pick import pick
 
-
+from . import __version__
 from .chat import chat
-from .config import get_config
 from .commands import _gen_help
+from .config import setup_config_from_cli
 from .constants import MULTIPROMPT_SEPARATOR
 from .dirs import get_logs_dir
 from .init import init_logging
@@ -21,7 +21,8 @@ from .llm.models import get_recommended_model
 from .logmanager import ConversationMeta, get_user_conversations
 from .message import Message
 from .prompts import get_prompt
-from .tools import ToolFormat, init_tools, get_available_tools
+from .telemetry import init_telemetry, shutdown_telemetry
+from .tools import ToolFormat, get_available_tools, init_tools
 from .util import epoch_to_age
 from .util.generate_name import generate_name
 from .util.interrupt import handle_keyboard_interrupt, set_interruptible
@@ -33,7 +34,7 @@ logger = logging.getLogger(__name__)
 script_path = Path(os.path.realpath(__file__))
 commands_help = "\n".join(_gen_help(incl_langtags=False))
 available_tool_names = ", ".join(
-    sorted([tool.name for tool in get_available_tools() if tool.available])
+    sorted([tool.name for tool in get_available_tools() if tool.is_available])
 )
 
 
@@ -70,20 +71,27 @@ The interface provides user commands that can be used to interact with the syste
 @click.option(
     "-w",
     "--workspace",
+    "workspace",
     default=None,
     help="Path to workspace directory. Pass '@log' to create a workspace in the log directory.",
+)
+@click.option(
+    "--agent-path",
+    "agent_path",
+    default=None,
+    help="Path to agent workspace directory.",
 )
 @click.option(
     "-r",
     "--resume",
     is_flag=True,
-    help="Load last conversation",
+    help="Load most recent conversation.",
 )
 @click.option(
     "-y",
     "--no-confirm",
     is_flag=True,
-    help="Skips all confirmation prompts.",
+    help="Skip all confirmation prompts.",
 )
 @click.option(
     "-n",
@@ -97,21 +105,20 @@ The interface provides user commands that can be used to interact with the syste
     "--system",
     "prompt_system",
     default="full",
-    help="System prompt. Can be 'full', 'short', or something custom.",
+    help="System prompt. Options: 'full', 'short', or something custom.",
 )
 @click.option(
     "-t",
     "--tools",
     "tool_allowlist",
     default=None,
-    multiple=True,
-    help=f"Comma-separated list of tools to allow. Available: {available_tool_names}.",
+    help=f"Tools to allow as comma-separated list. Available: {available_tool_names}.",
 )
 @click.option(
     "--tool-format",
     "tool_format",
     default=None,
-    help="Tool parsing method. Can be 'markdown', 'xml', 'tool'. (experimental)",
+    help="Tool format to use. Options: markdown, xml, tool",
 )
 @click.option(
     "--no-stream",
@@ -141,7 +148,7 @@ def main(
     prompt_system: str,
     name: str,
     model: str | None,
-    tool_allowlist: list[str] | None,
+    tool_allowlist: str | None,
     tool_format: ToolFormat | None,
     stream: bool,
     verbose: bool,
@@ -151,11 +158,11 @@ def main(
     version: bool,
     resume: bool,
     workspace: str | None,
+    agent_path: str | None,
 ):
     """Main entrypoint for the CLI."""
     if version:
         # print version
-        from . import __version__
 
         print(f"gptme v{__version__}")
 
@@ -170,33 +177,14 @@ def main(
     # init logging
     init_logging(verbose)
 
+    # init telemetry
+    init_telemetry(service_name="gptme-cli")
+
     if not interactive:
         no_confirm = True
 
     if no_confirm:
         logger.warning("Skipping all confirmation prompts.")
-
-    if tool_allowlist:
-        # split comma-separated values
-        tool_allowlist = [tool for tools in tool_allowlist for tool in tools.split(",")]
-
-    config = get_config()
-
-    selected_tool_format: ToolFormat = (
-        tool_format or config.get_env("TOOL_FORMAT") or "markdown"  # type: ignore
-    )
-
-    # early init tools to generate system prompt
-    init_tools(frozenset(tool_allowlist) if tool_allowlist else None)
-
-    # get initial system prompt
-    initial_msgs = [
-        get_prompt(
-            prompt_system,
-            interactive=interactive,
-            tool_format=selected_tool_format,
-        )
-    ]
 
     # if stdin is not a tty, we might be getting piped input, which we should include in the prompt
     was_piped = False
@@ -210,16 +198,14 @@ def main(
             # Attempt to switch to interactive mode
             # https://github.com/prompt-toolkit/python-prompt-toolkit/issues/502#issuecomment-466591259
             sys.stdin = sys.stdout
-
-            # Old code, doesn't work with prompt-toolkit
-            # sys.stdin.close()
-            # try:
-            #     sys.stdin = open("/dev/tty")
-            # except OSError:
-            #     # if we can't open /dev/tty, we're probably in a CI environment, so we should just continue
-            #     logger.warning(
-            #         "Failed to switch to interactive mode, continuing in non-interactive mode"
-            #     )
+        else:
+            # If stdin is not a tty and we have prompts provided as arguments,
+            # automatically switch to non-interactive mode to avoid termios errors
+            if prompts:
+                logger.info(
+                    "stdin is not a TTY and prompts provided, switching to non-interactive mode"
+                )
+                interactive = False
 
     # add prompts to prompt-toolkit history
     for prompt in prompts:
@@ -268,7 +254,37 @@ def main(
         assert workspace_path  # mypy not smart enough to see its not None
         workspace_path.mkdir(parents=True, exist_ok=True)
     else:
-        workspace_path = Path(workspace) if workspace else None
+        workspace_path = Path(workspace) if workspace else Path.cwd()
+
+    # Setup complete configuration from CLI arguments and workspace
+    config = setup_config_from_cli(
+        workspace=workspace_path,
+        logdir=logdir,
+        model=model,
+        tool_allowlist=tool_allowlist,
+        tool_format=tool_format,
+        stream=stream,
+        interactive=interactive,
+        agent_path=Path(agent_path) if agent_path else None,
+    )
+    assert config.chat and config.chat.tool_format
+
+    # early init tools to generate system prompt
+    # We pass the tool_allowlist CLI argument. If it's not provided, init_tools
+    # will load it from the environment variable TOOL_ALLOWLIST or the chat config.
+    logger.debug(f"Using tools: {config.chat.tools}")
+    tools = init_tools(config.chat.tools)
+
+    # get initial system prompt
+    initial_msgs = get_prompt(
+        tools=tools,
+        prompt=prompt_system,
+        interactive=config.chat.interactive,
+        tool_format=config.chat.tool_format,
+        model=config.chat.model,
+        workspace=workspace_path,
+        agent_path=config.chat.agent,
+    )
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
@@ -279,18 +295,23 @@ def main(
             prompt_msgs,
             initial_msgs,
             logdir,
-            model,
-            stream,
+            config.chat.workspace,
+            config.chat.model,
+            config.chat.stream,
             no_confirm,
-            interactive,
+            config.chat.interactive,
             show_hidden,
-            workspace_path,
-            tool_allowlist,
-            selected_tool_format,
+            config.chat.tools,
+            config.chat.tool_format,
         )
     except RuntimeError as e:
-        logger.error(e)
+        if verbose:
+            logger.exception(e)
+        else:
+            logger.error(e)
         sys.exit(1)
+    finally:
+        shutdown_telemetry()
 
 
 def get_name(name: str) -> str:
@@ -366,7 +387,7 @@ def pick_log(limit=20) -> Path:  # pragma: no cover
     elif index == len(options) - 1:
         return pick_log(limit + 100)
     else:
-        return get_logdir(convs[index - 1].name)
+        return get_logdir(convs[index - 1].id)
 
 
 def get_logdir(logdir: Path | str | Literal["random"]) -> Path:

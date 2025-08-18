@@ -8,21 +8,7 @@ flask = pytest.importorskip(
 
 # noreorder
 from flask.testing import FlaskClient  # fmt: skip
-from gptme.init import init  # fmt: skip
-from gptme.llm.models import get_model  # fmt: skip
-from gptme.server.api import create_app  # fmt: skip
-
-
-@pytest.fixture(autouse=True)
-def init_():
-    init(None, interactive=False, tool_allowlist=None)
-
-
-@pytest.fixture
-def client():
-    app = create_app()
-    with app.test_client() as client:
-        yield client
+from gptme.llm.models import get_default_model, get_recommended_model  # fmt: skip
 
 
 @pytest.fixture
@@ -63,6 +49,7 @@ def test_api_conversation_post(conv, client: FlaskClient):
 
 
 @pytest.mark.slow
+@pytest.mark.requires_api
 def test_api_conversation_generate(conv: str, client: FlaskClient):
     # Ask the assistant to generate a test response
     response = client.post(
@@ -71,10 +58,12 @@ def test_api_conversation_generate(conv: str, client: FlaskClient):
     )
     assert response.status_code == 200
 
+    model = m.full if (m := get_default_model()) else get_recommended_model("anthropic")
+
     # Test regular (non-streaming) response
     response = client.post(
         f"/api/conversations/{conv}/generate",
-        json={"model": get_model().full, "stream": False},
+        json={"model": model},
     )
     assert response.status_code == 200
     data = response.get_data(as_text=True)
@@ -97,10 +86,15 @@ def test_api_conversation_generate_stream(conv: str, client: FlaskClient):
     )
     assert response.status_code == 200
 
+    model = m.full if (m := get_default_model()) else get_recommended_model("anthropic")
+
     # Test streaming response
     response = client.post(
         f"/api/conversations/{conv}/generate",
-        json={"model": get_model().model, "stream": True},
+        json={
+            "model": model,
+            "stream": True,
+        },
         headers={"Accept": "text/event-stream"},
     )
     assert response.status_code == 200

@@ -1,3 +1,4 @@
+import functools
 import importlib
 import json
 import logging
@@ -20,7 +21,6 @@ from typing import (
 import json_repair
 from lxml import etree
 
-
 from ..codeblock import Codeblock
 from ..message import Message
 from ..util import clean_example, transform_examples_to_chat_directives
@@ -33,10 +33,9 @@ ToolFormat: TypeAlias = Literal["markdown", "xml", "tool"]
 
 # tooluse format
 tool_format: ToolFormat = "markdown"
-exclusive_mode = False
 
 # Match tool name and start of JSON
-toolcall_re = re.compile(r"^@(\w+)\((\w+)\):\s*({.*)", re.M | re.S)
+toolcall_re = re.compile(r"^@(\w+)\(([\w_\-]+)\):\s*({.*)", re.M | re.S)
 
 
 def find_json_end(s: str, start: int) -> int | None:
@@ -175,10 +174,14 @@ class ToolSpec:
     init: InitFunc | None = None
     execute: ExecuteFunc | None = None
     block_types: list[str] = field(default_factory=list)
-    available: bool = True
+    available: bool | Callable[[], bool] = True
     parameters: list[Parameter] = field(default_factory=list)
     load_priority: int = 0
     disabled_by_default: bool = False
+    is_mcp: bool = False
+
+    def __repr__(self):
+        return f"ToolSpec({self.name})"
 
     def get_doc(self, doc: str | None = None) -> str:
         """Returns an updated docstring with examples."""
@@ -212,7 +215,16 @@ class ToolSpec:
             return NotImplemented
         return (self.load_priority, self.name) < (other.load_priority, other.name)
 
-    def is_runnable(self):
+    @property
+    def is_available(self) -> bool:
+        """Check if the tool is available for use."""
+        if callable(self.available):
+            return self.available()
+        return self.available
+
+    @property
+    def is_runnable(self) -> bool:
+        """Check if the tool can be executed."""
         return bool(self.execute)
 
     def get_instructions(self, tool_format: ToolFormat):
@@ -236,6 +248,7 @@ class ToolSpec:
         instructions = self.get_instructions(tool_format)
         if instructions:
             prompt += f"\n\n**Instructions:** {instructions}"
+        # TODO: Don't include examples for reasoning models: https://platform.openai.com/docs/guides/function-calling?api-mode=chat&example=get-weather#best-practices-for-defining-functions
         if examples and (
             examples_content := self.get_examples(tool_format, quote=True).strip()
         ):
@@ -254,10 +267,14 @@ class ToolSpec:
     def get_functions_description(self) -> str:
         # return a prompt with a brief description of the available functions
         if self.functions:
-            description = "The following Python functions are available using the `ipython` tool:\n\n"
-            return description + "\n".join(
-                f"{callable_signature(func)}: {func.__doc__ or 'No description'}"
-                for func in self.functions
+            description = "The following Python functions are available using the `ipython` tool:\n\n```txt\n"
+            return (
+                description
+                + "\n".join(
+                    f"{callable_signature(func)}: {func.__doc__ or 'No description'}"
+                    for func in self.functions
+                )
+                + "\n```"
             )
         else:
             return "None"
@@ -275,29 +292,62 @@ class ToolUse:
     def execute(self, confirm: ConfirmFunc) -> Generator[Message, None, None]:
         """Executes a tool-use tag and returns the output."""
         # noreorder
+        from ..telemetry import record_tool_call, trace_function  # fmt: skip
         from . import get_tool  # fmt: skip
 
-        tool = get_tool(self.tool)
-        if tool and tool.execute:
-            try:
-                ex = tool.execute(
-                    self.content,
-                    self.args,
-                    self.kwargs,
-                    confirm,
-                )
-                if isinstance(ex, Generator):
-                    yield from ex
-                else:
-                    yield ex
-            except Exception as e:
-                # if we are testing, raise the exception
-                logger.exception(e)
-                if "pytest" in globals():
-                    raise e
-                yield Message("system", f"Error executing tool '{self.tool}': {e}")
-        else:
-            logger.warning(f"Tool '{self.tool}' is not available for execution.")
+        # wrap confirm in trace_function
+        @functools.wraps(confirm)
+        def _confirm(content: str) -> bool:
+            return trace_function(
+                name=f"tool.{self.tool}.confirm",
+                attributes={"tool_name": self.tool},
+            )(confirm)(content)
+
+        @trace_function(name=f"tool.{self.tool}", attributes={"tool_name": self.tool})
+        def _execute_tool():
+            tool = get_tool(self.tool)
+            if tool and tool.execute:
+                try:
+                    # Play tool sound if enabled
+                    from ..util.sound import get_tool_sound_for_tool, play_tool_sound
+
+                    if sound_type := get_tool_sound_for_tool(self.tool):
+                        play_tool_sound(sound_type)
+
+                    ex = tool.execute(
+                        self.content,
+                        self.args,
+                        self.kwargs,
+                        _confirm,
+                    )
+                    if isinstance(ex, Generator):
+                        # Convert generator to list to measure execution time properly
+                        results = list(ex)
+                        yield from results
+                    else:
+                        yield ex
+
+                    # Record successful tool call
+                    record_tool_call(self.tool, success=True)
+
+                except Exception as e:
+                    # Record failed tool call with error details
+                    record_tool_call(
+                        self.tool,
+                        success=False,
+                        error_type=type(e).__name__,
+                        error_message=str(e),
+                    )
+
+                    # if we are testing, raise the exception
+                    logger.exception(e)
+                    if "pytest" in globals():
+                        raise e
+                    yield Message("system", f"Error executing tool '{self.tool}': {e}")
+            else:
+                logger.warning(f"Tool '{self.tool}' is not available for execution.")
+
+        yield from _execute_tool()
 
     @property
     def is_runnable(self) -> bool:
@@ -323,7 +373,7 @@ class ToolUse:
             # NOTE: special case
             args = (
                 codeblock.lang.split(" ")[1:]
-                if tool.name != "save"
+                if tool.name not in ["save", "append", "patch"]
                 else [codeblock.lang]
             )
             return ToolUse(tool.name, args, codeblock.content, start=codeblock.start)
@@ -336,14 +386,19 @@ class ToolUse:
             return None
 
     @classmethod
-    def iter_from_content(cls, content: str) -> Generator["ToolUse", None, None]:
+    def iter_from_content(
+        cls, content: str, tool_format_override: ToolFormat | None = None
+    ) -> Generator["ToolUse", None, None]:
         """Returns all ToolUse in a message, markdown or XML, in order."""
+        # Use override if provided, otherwise use global tool_format
+        active_format = tool_format_override or tool_format
+
         # collect all tool uses
         tool_uses = []
-        if tool_format == "xml" or not exclusive_mode:
+        if active_format == "xml":
             for tool_use in cls._iter_from_xml(content):
                 tool_uses.append(tool_use)
-        if tool_format == "markdown" or not exclusive_mode:
+        if active_format == "markdown":
             for tool_use in cls._iter_from_markdown(content):
                 tool_uses.append(tool_use)
 
@@ -352,6 +407,10 @@ class ToolUse:
         tool_uses.sort(key=lambda x: x.start or 0)
         for tool_use in tool_uses:
             yield tool_use
+
+        # don't continue unless tool format (or override allows it)
+        if active_format != "tool":
+            return
 
         # check if its a toolcall and extract valid JSON
         if match := toolcall_re.search(content):
@@ -499,7 +558,7 @@ def get_path(
 # TODO: allow using via specifying .py paths with --tools flag
 def load_from_file(path: Path) -> list[ToolSpec]:
     """Import a tool from a Python file and register the ToolSpec."""
-    from . import get_tools, get_tool
+    from . import get_tool, get_tools
 
     tools_before = set([t.name for t in get_tools()])
 

@@ -13,6 +13,45 @@ This will show you a list of past chats, allowing you to select one or start a n
 
 To get inspiration for your first prompt, see the :doc:`examples`.
 
+.. contents:: Table of Contents
+   :depth: 5
+   :local:
+   :backlinks: none
+
+Commands
+--------
+
+.. TODO: use autodoc from source, like cli reference
+
+You can use these slash-commands for various actions within the chat:
+
+- ``/undo`` - Undo the last action
+- ``/log`` - Show the conversation log
+- ``/tools`` - Show available tools
+- ``/edit`` - Edit the conversation in your editor
+- ``/rename`` - Rename the conversation
+- ``/fork`` - Create a copy of the conversation
+- ``/summarize`` - Summarize the conversation
+- ``/replay`` - Re-execute codeblocks in the conversation
+- ``/help`` - Show help message
+- ``/exit`` - Exit the program
+
+Interfaces
+----------
+
+Besides the CLI, gptme can be used through:
+
+- :ref:`server:gptme-webui` - A web-based interface
+- A `desktop app <https://github.com/gptme/gptme-tauri>`_ (WIP)
+- :doc:`bot` - GitHub bot integration
+
+For more detailed information about specific features, check out:
+
+- :doc:`tools` - Available tools and their usage
+- :doc:`providers` - Supported LLM providers
+- :doc:`server` - Web UI and API server setup
+
+
 Features
 --------
 
@@ -27,7 +66,8 @@ gptme comes with a variety of tools for different tasks:
 
 See the :doc:`tools` page for a complete list of available tools.
 
-.. rubric:: Writing Files
+Writing Files
+^^^^^^^^^^^^^
 
 You can ask the assistant to create new files or modify existing ones:
 
@@ -45,7 +85,8 @@ You can ask the assistant to create new files or modify existing ones:
 
    System: Saved to life.py
 
-.. rubric:: Making Changes
+Making Changes
+^^^^^^^^^^^^^^
 
 You can start chats and request changes directly from the command line. The contents of any mentioned text files will be included as context, and the assistant will generate patches to apply the requested changes:
 
@@ -67,21 +108,24 @@ You can start chats and request changes directly from the command line. The cont
 
    System: Patch applied
 
-.. rubric:: Browser Integration
+Browser Integration
+^^^^^^^^^^^^^^^^^^^
 
-With the :ref:`tools:browser` extras installed, the assistant can process URLs included in the prompt and interact with web content.
+With the :ref:`tools:browser` extras installed, the assistant can read URLs (included in the prompt or with its ``read_url`` tool) and "see" web pages by taking screenshots and viewing them.
 
-.. rubric:: Multiprompt syntax
+Multiprompt syntax
+^^^^^^^^^^^^^^^^^^
 
-The ``-`` separator allows you to chain multiple prompts together, letting the assistant finish running tools for one prompt before moving to the next:
+The ``-`` separator allows you to chain multiple prompts together, letting the assistant finish running tools for one prompt before moving on to the next:
 
 .. code-block:: bash
 
-    gptme 'create a project' '-' 'add tests' '-' 'commit changes'
+    gptme 'create a project' - 'add tests' - 'commit changes'
 
 This is particularly useful for breaking down complex tasks into steps and creating :doc:`automation` workflows.
 
-.. rubric:: Skip confirmation prompts
+Skip confirmation prompts
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
 You can skip confirmation prompts using the ``--no-confirm`` flag. This is useful when you are confident the LLM will do what you want, so you don't want to have to confirm actions:
 
@@ -89,7 +133,8 @@ You can skip confirmation prompts using the ``--no-confirm`` flag. This is usefu
 
     gptme --no-confirm 'create a snake game using curses in snake.py, dont run it'
 
-.. rubric:: Non-interactive mode
+Non-interactive mode
+^^^^^^^^^^^^^^^^^^^^
 
 The ``--non-interactive`` flag runs gptme in a mode that terminates after completing all prompts. This is useful for scripting and automation:
 
@@ -99,38 +144,55 @@ The ``--non-interactive`` flag runs gptme in a mode that terminates after comple
 
 Note: ``--non-interactive`` implies ``--no-confirm``, so you don't need to specify both.
 
+.. _pre-commit:
 
-Commands
---------
+Pre-commit Integration
+^^^^^^^^^^^^^^^^^^^^^^
 
-.. TODO: use autodoc from source, like cli reference
+gptme integrates with `pre-commit <https://pre-commit.com/>`__ to catch code quality issues early. When enabled, it will automatically run pre-commit checks after file modifications, right before yielding control back to the user, to let the assistant address issues without human intervention.
 
-During a chat session, you can use these slash-commands for various actions:
+- Enabled automatically if a ``.pre-commit-config.yaml`` exists in any parent directory
+- Can be explicitly enabled/disabled with ``GPTME_CHECK=true/false``
+- Runs after file modifications to catch issues early
+- Shows output in conversation when issues are found
+- Distinguishes between automatically fixed issues and those requiring manual fixes
 
-- ``/undo`` - Undo the last action
-- ``/log`` - Show the conversation log
-- ``/tools`` - Show available tools
-- ``/edit`` - Edit the conversation in your editor
-- ``/rename`` - Rename the conversation
-- ``/fork`` - Create a copy of the conversation
-- ``/summarize`` - Summarize the conversation
-- ``/replay`` - Re-execute codeblocks in the conversation
-- ``/help`` - Show help message
-- ``/exit`` - Exit the program
+Example workflow:
 
-Interfaces
-----------
+.. chat::
 
-Besides the CLI, gptme can be used through:
+   User: create a new file named main.py with a simple function
 
-- :ref:`server:web ui` - A web-based interface
-- :doc:`bot` - GitHub bot integration
+   Assistant: Sure! I'll create a new file named `main.py` with a simple function that adds two numbers together. Here's the code:
+   ```save main.py
+   def my_function(x, y):
+       return x + y
+   ```
 
-For more detailed information about specific features, check out:
+   System: Saved to main.py
 
-- :doc:`tools` - Available tools and their usage
-- :doc:`providers` - Supported LLM providers
-- :doc:`server` - Web UI and API server setup
+   Assistant: I have created the file.
+
+   System: Pre-commit checks failed
+   ```stdout
+   typecheck................................................................Failed
+   - hook id: typecheck
+   - exit code: 1
+   main.py: error: Function is missing type hints
+   ```
+
+   Assistant: Typechecks failed, I'll update the function to use type hints.
+   ```patch main.py
+   <<<<<<< ORIGINAL
+   def my_function(x, y):
+   =======
+   def my_function(x: int, y: int) -> int:
+   >>>>>>> UPDATED
+   ```
+
+   System: Patch applied
+
+   Assistant: Great, the typecheck should now pass.
 
 -----
 

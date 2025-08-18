@@ -1,5 +1,10 @@
 """
 Gives the LLM agent the ability to patch text files, by using a adapted version git conflict markers.
+
+Environment Variables:
+    GPTME_PATCH_RECOVERY: If set to "true" or "1", returns the file content in error messages
+                         when patches don't match. This helps the assistant recover faster
+                         by seeing the actual file contents.
 """
 
 import difflib
@@ -8,6 +13,7 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..config import get_config
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import (
@@ -83,7 +89,13 @@ class Patch:
 
     def apply(self, content: str) -> str:
         if self.original not in content:
-            raise ValueError("original chunk not found in file")
+            # if original chunk not in file, we want to include the current file contents in the error message so it can recover fast
+            file_contents = (
+                f"Here are the actual file contents:\n```original\n{content}\n```"
+                if get_config().get_env_bool("GPTME_PATCH_RECOVERY")
+                else ""
+            )
+            raise ValueError(f"original chunk not found in file\n{file_contents}")
         if content.count(self.original) > 1:
             raise ValueError("original chunk not unique")
         new_content = content.replace(self.original, self.updated, 1)
@@ -153,6 +165,14 @@ class Patch:
                 if UPDATED not in after_divider:  # pragma: no cover
                     raise ValueError("invalid patch format: missing >>>>>>> UPDATED")
                 modified, _ = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
+
+                # Check for extra ======= markers in the updated content
+                if "\n=======" in modified:
+                    raise ValueError(
+                        "invalid patch format: extra ======= marker found in updated content. "
+                        "Use only one ======= between original and updated content."
+                    )
+
             yield Patch(original, modified)
 
     @classmethod
@@ -220,12 +240,15 @@ def execute_patch_impl(
             f.write(patched_content)
 
         # Return success message with any warnings
-        warnings_str = ("\n".join(warnings) + "\n") if warnings else ""
-        yield Message("system", f"{warnings_str}Patch successfully applied to {path}")
+        warnings_str = "\n".join(warnings)
+        yield Message(
+            "system",
+            f"Patch successfully applied to `{path}`\n{warnings_str}".strip(),
+        )
 
     except FileNotFoundError:
         raise ValueError(
-            f"Patch failed: No such file or directory '{path}' (pwd: {Path.cwd()})"
+            f"Patch failed: No such file or directory `{path}` (pwd: `{Path.cwd()}`)"
         ) from None
     except ValueError as e:
         raise ValueError(f"Patch failed: {e.args[0]}") from None
@@ -242,7 +265,7 @@ def execute_patch(
         code = kwargs.get("patch", code)
 
     if not code:
-        yield Message("system", "No patch provided by the assistant")
+        yield Message("system", "Error: No patch provided by the assistant")
         return
 
     yield from execute_with_confirmation(

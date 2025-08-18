@@ -1,3 +1,31 @@
+"""
+Text-to-speech (TTS) tool for generating audio from text.
+
+Uses Kokoro for local TTS generation.
+
+.. rubric:: Usage
+
+.. code-block:: bash
+
+    # Install gptme with TTS extras
+    pipx install gptme[tts]
+
+    # Clone gptme repository
+    git clone https://github.com/gptme/gptme.git
+    cd gptme
+
+    # Run the Kokoro TTS server (needs uv installed)
+    ./scripts/tts_server.py
+
+    # Start gptme (should detect the running TTS server)
+    gptme 'hello, testing tts'
+
+.. rubric:: Environment Variables
+
+- ``GPTME_TTS_VOICE``: Set the voice to use for TTS. Available voices depend on the TTS server.
+- ``GPTME_VOICE_FINISH``: If set to "true" or "1", waits for speech to finish before exiting. This is useful when you want to ensure the full message is spoken.
+"""
+
 import io
 import logging
 import os
@@ -5,10 +33,14 @@ import queue
 import re
 import socket
 import threading
+from functools import lru_cache
 
 import requests
 
 from ..util import console
+from ..util.sound import is_audio_available, play_audio_data
+from ..util.sound import set_volume as set_audio_volume
+from ..util.sound import stop_audio
 from .base import ToolSpec
 
 # Setup logging
@@ -17,33 +49,48 @@ log = logging.getLogger(__name__)
 host = "localhost"
 port = 8000
 
-# fmt: off
+# Check for TTS-specific imports
+has_tts_imports = False
 try:
-    import numpy as np  # fmt: skip
     import scipy.io.wavfile as wavfile  # fmt: skip
-    import scipy.signal as signal  # fmt: skip
-    import sounddevice as sd  # fmt: skip
+
+    has_tts_imports = True
+except (ImportError, OSError):
+    has_tts_imports = False
+
+
+@lru_cache
+def is_available() -> bool:
+    """Check if the TTS server is available."""
+    if not has_tts_imports or not is_audio_available():
+        # console.log("TTS tool not available: missing dependencies")
+        return False
 
     # available if a server is running on localhost:8000
-    _available = socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex((host, port)) == 0
-    if _available:
-        console.log("TTS enabled")
+    server_available = (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex((host, port)) == 0
+    )
+    return server_available
+
+
+def init() -> ToolSpec:
+    if is_available():
+        console.log("Using TTS")
     else:
         console.log("TTS disabled: server not available")
-except (ImportError, OSError):
-    # sounddevice may throw OSError("PortAudio library not found")
-    _available = False
-# fmt: on
-
-# Global queue for audio playback
-audio_queue: queue.Queue[tuple["np.ndarray", int]] = queue.Queue()
-playback_thread = None
-current_volume = 1.0
-current_speed = 1.3
+    return tool
 
 
-re_thinking = re.compile(r"<thinking>.*?(\n</thinking>|$)", flags=re.DOTALL)
+# TTS-specific state
+tts_request_queue: queue.Queue[str | None] = queue.Queue()
+tts_processor_thread: threading.Thread | None = None
+current_speed = 1.0
+
+
+# Regular expressions for cleaning text
+re_thinking = re.compile(r"<think(ing)?>.*?(\n</think(ing)?>|$)", flags=re.DOTALL)
 re_tool_use = re.compile(r"```[\w\. ~/\-]+\n(.*?)(\n```|$)", flags=re.DOTALL)
+re_markdown_header = re.compile(r"^(#+)\s+(.*?)$", flags=re.MULTILINE)
 
 
 def set_speed(speed):
@@ -55,30 +102,42 @@ def set_speed(speed):
 
 def set_volume(volume):
     """Set the volume for TTS playback (0.0 to 1.0)."""
-    global current_volume
-    current_volume = max(0.0, min(1.0, volume))
-    log.info(f"TTS volume set to {current_volume:.2f}")
+    volume = max(0.0, min(1.0, volume))
+    set_audio_volume(volume)
+    log.info(f"TTS volume set to {volume:.2f}")
 
 
-def stop():
-    """Stop audio playback and clear the queue."""
-    sd.stop()
-    clear_queue()
-    log.info("Stopped TTS playback and cleared queue")
+def stop() -> None:
+    """Stop audio playback and clear queues."""
+    stop_audio()
 
+    # Clear TTS request queue
+    with tts_request_queue.mutex:
+        tts_request_queue.queue.clear()
+        tts_request_queue.all_tasks_done.notify_all()
 
-def clear_queue():
-    """Clear the audio queue without stopping current playback."""
-    while not audio_queue.empty():
+    # Stop processor thread quietly
+    global tts_processor_thread
+    if tts_processor_thread and tts_processor_thread.is_alive():
+        tts_request_queue.put(None)
         try:
-            audio_queue.get_nowait()
-            audio_queue.task_done()
-        except queue.Empty:
-            break
+            tts_processor_thread.join(timeout=1)
+        except RuntimeError:
+            pass
 
 
-def split_text(text, max_words=50):
-    """Split text into chunks at sentence boundaries, respecting word count, paragraphs, and markdown lists."""
+def split_text(text: str) -> list[str]:
+    """Split text into sentences, respecting paragraphs, markdown lists, and decimal numbers.
+
+    This function handles:
+    - Paragraph breaks
+    - Markdown list items (``-``, ``*``, ``1.``)
+    - Decimal numbers (won't split 3.14)
+    - Sentence boundaries (.!?)
+
+    Returns:
+        List of sentences and paragraph breaks (empty strings)
+    """
     # Split into paragraphs
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     result = []
@@ -128,15 +187,13 @@ def split_text(text, max_words=50):
 
             # Add punctuation if present
             if i + 1 < len(parts):
-                part += parts[i + 1]
+                sentences.append(part + parts[i + 1])
                 i += 2
             else:
+                sentences.append(part)
                 i += 1
 
-            if part:
-                sentences.append(part)
-
-        return sentences
+        return [s for s in sentences if s.strip()]
 
     for paragraph in paragraphs:
         lines = paragraph.split("\n")
@@ -163,17 +220,8 @@ def split_text(text, max_words=50):
                 result.append(line)
                 continue
 
-            # Split regular text into sentences
-            sentences = split_sentences(line)
-            for sentence in sentences:
-                # Don't add periods to:
-                # 1. Text already ending in punctuation
-                # 2. Single words/numbers
-                # 3. Paragraph text without punctuation
-                if any(sentence.endswith(p) for p in ".!?"):
-                    result.append(sentence)
-                else:
-                    result.append(sentence)  # Don't add period
+            # Split regular text into sentences and add them directly to result
+            result.extend(split_sentences(line))
 
         # Add paragraph break if not the last paragraph
         if paragraph != paragraphs[-1]:
@@ -186,11 +234,31 @@ def split_text(text, max_words=50):
     return result
 
 
+emoji_pattern = re.compile(
+    "["
+    "\U0001f600-\U0001f64f"  # emoticons
+    "\U0001f300-\U0001f5ff"  # symbols & pictographs
+    "\U0001f680-\U0001f6ff"  # transport & map symbols
+    "\U0001f1e0-\U0001f1ff"  # flags (iOS)
+    "\U0001f900-\U0001f9ff"  # supplemental symbols, has 🧹
+    "✅"  # these are somehow not included in the above
+    "🤖"
+    "✨"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
 def clean_for_speech(content: str) -> str:
     """
     Clean content for speech by removing:
+
     - <thinking> tags and their content
     - Tool use blocks (```tool ...```)
+    - **Italic** markup
+    - Additional (details) that may not need to be spoken
+    - Emojis and other non-speech content
+    - Hash symbols from Markdown headers (e.g., "# Header" → "Header")
 
     Returns the cleaned content suitable for speech.
     """
@@ -200,84 +268,149 @@ def clean_for_speech(content: str) -> str:
     # Remove tool use blocks
     content = re_tool_use.sub("", content)
 
+    # Replace Markdown headers with just the header text (removing hash symbols)
+    content = re_markdown_header.sub(r"\2", content)
+
+    # Remove **Italic** markup
+    content = re.sub(r"\*\*(.*?)\*\*", r"\1", content)
+
+    # Remove (details)
+    content = re.sub(r"\(.*?\)", "", content)
+
+    # Remove emojis
+    content = emoji_pattern.sub("", content)
+
     return content.strip()
 
 
-def audio_player_thread():
-    """Background thread for playing audio."""
-    log.debug("Audio player thread started")
+def _tts_processor_thread_fn():
+    """Background thread for processing TTS requests."""
+    log.debug("TTS processor ready")
     while True:
         try:
-            # Get audio data from queue
-            log.debug("Waiting for audio data...")
-            data, sample_rate = audio_queue.get()
-            if data is None:  # Sentinel value to stop thread
-                log.debug("Received stop signal")
+            # Get next chunk from queue
+            chunk = tts_request_queue.get()
+            if chunk is None:  # Sentinel value to stop thread
+                log.debug("Received stop signal for TTS processor")
                 break
 
-            # Apply volume
-            data = data * current_volume
-            log.debug(
-                f"Playing audio: shape={data.shape}, sr={sample_rate}, vol={current_volume}"
-            )
+            # Make request to the TTS server
+            url = f"http://{host}:{port}/tts"
+            params: dict[str, str | float] = {
+                "text": chunk,
+                "speed": current_speed,
+            }
+            if voice := os.getenv("GPTME_TTS_VOICE"):
+                params["voice"] = voice
 
-            # Play audio using explicit device index
-            devices = sd.query_devices()
-            output_device = next(
-                (
-                    i
-                    for i, d in enumerate(devices)
-                    if d["max_output_channels"] > 0 and d["hostapi"] == 2
-                ),
-                None,
-            )
-            if output_device is None:
-                log.error("No suitable output device found")
+            try:
+                response = requests.get(url, params=params)
+            except requests.exceptions.ConnectionError:
+                log.warning(f"TTS server unavailable at {url}")
+                tts_request_queue.task_done()
                 continue
 
-            device_info = sd.query_devices(output_device)
-            log.debug(f"Playing on device: {output_device} ({device_info['name']})")
-            sd.play(data, sample_rate, device=output_device)
-            sd.wait()  # Wait until audio is finished playing
-            log.debug("Finished playing audio chunk")
+            if response.status_code != 200:
+                log.error(f"TTS server returned status {response.status_code}")
+                if response.content:
+                    log.error(f"Error content: {response.content.decode()} for {chunk}")
+                tts_request_queue.task_done()
+                continue
 
-            audio_queue.task_done()
+            # Process audio response
+            audio_data = io.BytesIO(response.content)
+            sample_rate, data = wavfile.read(audio_data)
+
+            # Play audio using the sound utility
+            play_audio_data(data, sample_rate, block=False)
+            tts_request_queue.task_done()
+
         except Exception as e:
-            log.error(f"Error in audio playback: {e}")
+            log.error(f"Error in TTS processing: {e}")
+            tts_request_queue.task_done()
 
 
-def ensure_playback_thread():
-    """Ensure the playback thread is running."""
-    global playback_thread
-    if playback_thread is None or not playback_thread.is_alive():
-        playback_thread = threading.Thread(target=audio_player_thread, daemon=True)
-        playback_thread.start()
+def ensure_tts_thread():
+    """Ensure TTS processor thread is running."""
+    global tts_processor_thread
+
+    # Ensure TTS processor thread
+    if tts_processor_thread is None or not tts_processor_thread.is_alive():
+        tts_processor_thread = threading.Thread(
+            target=_tts_processor_thread_fn, daemon=True
+        )
+        tts_processor_thread.start()
 
 
-def resample_audio(data, orig_sr, target_sr):
-    """Resample audio data to target sample rate."""
-    if orig_sr == target_sr:
-        return data
+def join_short_sentences(
+    sentences: list[str], min_length: int = 100, max_length: int | None = 300
+) -> list[str]:
+    """Join consecutive sentences that are shorter than min_length, or up to max_length.
 
-    duration = len(data) / orig_sr
-    num_samples = int(duration * target_sr)
-    return signal.resample(data, num_samples)
+    Args:
+        sentences: List of sentences to potentially join
+        min_length: Minimum length threshold for joining short sentences
+        max_length: Maximum length for combined sentences. If specified, tries to make
+                   sentences as long as possible up to this limit
+
+    Returns:
+        List of sentences, with short ones combined or optimized for max length
+    """
+    result = []
+    current = ""
+
+    for sentence in sentences:
+        if not sentence.strip():
+            if current:
+                result.append(current)
+                current = ""
+            result.append(sentence)  # Preserve empty lines
+            continue
+
+        if not current:
+            current = sentence
+        else:
+            # Join sentences with a single space after punctuation
+            combined = f"{current} {sentence.lstrip()}"
+
+            if max_length is not None:
+                # Max length mode: combine as long as possible up to max_length
+                if len(combined) <= max_length:
+                    current = combined
+                else:
+                    result.append(current)
+                    current = sentence
+            else:
+                # Min length mode: combine only if result is still under min_length
+                if len(combined) <= min_length:
+                    current = combined
+                else:
+                    result.append(current)
+                    current = sentence
+
+    if current:
+        result.append(current)
+
+    return result
 
 
 def speak(text, block=False, interrupt=True, clean=True):
     """Speak text using Kokoro TTS server.
 
     The TTS system supports:
+
     - Speed control via set_speed(0.5 to 2.0)
     - Volume control via set_volume(0.0 to 1.0)
     - Automatic chunking of long texts
     - Non-blocking operation with optional blocking mode
     - Interruption of current speech
+    - Background processing of TTS requests
 
     Args:
         text: Text to speak
         block: If True, wait for audio to finish playing
         interrupt: If True, stop current speech and clear queue before speaking
+        clean: If True, clean text for speech (remove markup, emojis, etc.)
 
     Example:
         >>> from gptme.tools.tts import speak, set_speed, set_volume
@@ -293,95 +426,35 @@ def speak(text, block=False, interrupt=True, clean=True):
 
     # Stop current speech if requested
     if interrupt:
-        clear_queue()
-
-    # Split text into chunks if needed
-    chunks = split_text(text)
-    chunks = [c.replace("gptme", "gpt-me") for c in chunks]  # Fix pronunciation
+        stop()
 
     try:
-        # Find the current output device
-        devices = sd.query_devices()
-        output_device = next(
-            (
-                i
-                for i, d in enumerate(devices)
-                if d["max_output_channels"] > 0 and d["hostapi"] == 2
-            ),
-            None,
-        )
-        if output_device is None:
-            raise RuntimeError("No suitable output device found")
+        # Split text into chunks
+        chunks = join_short_sentences(split_text(text))
+        chunks = [c.replace("gptme", "gpt-me") for c in chunks]  # Fix pronunciation
 
-        device_info = sd.query_devices(output_device)
-        device_sr = int(device_info["default_samplerate"])
+        # Ensure TTS processor thread is running
+        ensure_tts_thread()
 
-        log.debug("Available audio devices:")
-        for i, dev in enumerate(devices):
-            log.debug(
-                f"  [{i}] {dev['name']} (in: {dev['max_input_channels']}, out: {dev['max_output_channels']}, hostapi: {dev['hostapi']})"
-            )
-
-        log.debug(f"Selected output device: {output_device} ({device_info['name']})")
-        log.debug(f"Sample rate: {device_sr}")
-
-        # Ensure playback thread is running
-        ensure_playback_thread()
-
-        # Process each chunk
+        # Queue chunks for processing
         for chunk in chunks:
-            if not chunk.strip().strip("`"):
-                continue
-
-            # Make request to the TTS server
-            url = f"http://{host}:{port}/tts"
-            params = {"text": chunk, "speed": current_speed}
-            if voice := os.getenv("GPTME_TTS_VOICE"):
-                params["voice"] = voice
-
-            try:
-                response = requests.get(url, params=params)
-            except requests.exceptions.ConnectionError:
-                log.warning(f"TTS server was not available at {url}")
-                return
-
-            if response.status_code != 200:
-                log.error(f"TTS server returned status {response.status_code}")
-                if response.content:
-                    log.error(f"Error content: {response.content.decode()}")
-                continue
-
-            # Convert response to audio
-            audio_data = io.BytesIO(response.content)
-            sample_rate, data = wavfile.read(audio_data)
-
-            log.debug(
-                f"Audio: {len(data)} samples at {sample_rate}Hz ({len(data)/sample_rate:.2f} seconds)"
-            )
-
-            # Resample if needed
-            if sample_rate != device_sr:
-                data = resample_audio(data, sample_rate, device_sr)
-                sample_rate = device_sr
-
-            # Normalize audio to float32 in range [-1, 1]
-            if data.dtype != np.float32:
-                data = data.astype(np.float32) / np.iinfo(data.dtype).max
-
-            # Queue audio for playback
-            audio_queue.put((data, sample_rate))
+            if chunk.strip():
+                tts_request_queue.put(chunk)
 
         if block:
-            audio_queue.join()  # Wait for audio to finish playing
+            # Wait for all TTS processing to complete
+            tts_request_queue.join()
+            # Note: Audio playback blocking is now handled by the sound utility
 
     except Exception as e:
-        log.error(f"Failed to speak text: {e}")
+        log.error(f"Failed to queue text for speech: {e}")
 
 
 tool = ToolSpec(
     "tts",
     desc="Text-to-speech (TTS) tool for generating audio from text.",
     instructions="Will output all assistant speech (not codeblocks, tool-uses, or other non-speech text). The assistant cannot hear the output.",
-    available=_available,
+    available=is_available,
     functions=[speak, set_speed, set_volume, stop],
+    init=init,
 )
