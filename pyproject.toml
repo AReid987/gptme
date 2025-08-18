@@ -1,189 +1,122 @@
 [project]
-name = "gptme"
-version = "0.26.0"
-description = "Personal AI assistant in your terminal that can use the shell, run code, edit files, browse the web, and use vision. An unconstrained local alternative to ChatGPT's Code Interpreter."
-authors = [
-    { name = "Erik Bjäreholt", email = "erik@bjareho.lt" },
-]
-readme = "README.md"
+name = "conductor"
+version = "0.1.0"
+description = "Personal Agent. Running in the terminal, it can use the shell, run code, edit files, browse the web, use vision, and operate the computer."
+author = []
 license = "MIT"
-packages = [
-    { include = "gptme" },
+readme = "README.md"
+requires-python = ">=3.12"
+
+dependencies = [
+    "click",
+    "pick",
+    "python-dotenv",
+    "rich",
+    "tabulate",
+    "tiktoken",
+    "tomlkit",
+    "typing-extensions",
+    "json-repair",
+    "lxml",
+    "platformdirs",
+    "myst-parser",
+    "pre-commit",
+    "pylint",
+    "pytest",
+    "pytest-cov",
+    "pytest-dotenv",
+    "pytest-mock",
+    "pytest-profiling",
+    "pytest-retry",
+    "pytest-timeout",
+    "pytest-xdist",
+    "python-xlib",
+    "sphinx",
+    "sphinx-book-theme",
+    "sphinx-click",
+    "sphinxcontrib-asciinema",
+    "sphinxcontrib-programoutput",
+    "types-lxml",
+    "types-tabulate",
+    # providers
+    "anthropic",
+    "openai",
+    # tools
+    "ipython",
+    "bashlex",
+    "multiprocessing-logging",
+    "gptme[browser]>=0.26.0",
 ]
-include = ["gptme/server/static/**/*", "media/logo.png"]
-dynamic = ["dependencies"]  # "version"
 
-[project.urls]
-Homepage = "https://gptme.org/"
-Repository = "https://github.com/ErikBjare/gptme"
-Documentation = "https://gptme.org/docs/"
-Issues = "https://github.com/ErikBjare/gptme/issues"
-
-[project.scripts]
-gptme = "gptme.cli:main"
-gptme-server = "gptme.server.cli:main"
-gptme-eval = "gptme.eval.main:main"
-gptme-util = "gptme.util.cli:main"
-gptme-nc = "gptme.ncurses:main"
-gptme-wut = "gptme.wut:main"
-
-[tool.poetry.dependencies]
-python = "^3.10"
-click = "^8.0"
-python-dotenv = "^1.0.0"
-rich = "^13.5.2"
-tabulate = "*"
-pick = "^2.2.0"
-tiktoken = ">=0.7"
-tomlkit = "*"
-typing-extensions = "*"
-platformdirs = "^4.3"
-lxml = "*"
-json-repair = "^0.32.0"
-
-# providers
-openai = "^1.0"
-anthropic = "^0.42"
-
-# tools
-ipython = "^8.17.2"
-bashlex = "^0.18"
-playwright = {version = "1.49.1", optional=true}  # version constrained due to annoying to have to run `playwright install` on every update
-youtube_transcript_api = {version = "^0.6.1", optional=true}
-python-xlib = {version = "^0.33", optional=true}  # for X11 interaction
-
-# evals
-multiprocessing-logging = "^0.3.4"
-
-# datascience essentials
-matplotlib = {version = "*", optional=true}
-pandas = {version = "*", optional=true}
-numpy = {version = "*", optional=true}
-scipy = {version="*", optional=true}
-pillow = {version = "*", optional=true}
-sounddevice = {version="^0.5.1", optional=true}
-
-# server
-flask = {version = "^3.0", optional=true}
-flask-cors = {version = ">=4,<6", optional=true}
-
-[tool.poetry.group.dev.dependencies]
-# lint
-mypy = "*"
-ruff = "*"
-pylint = "*"
-pre-commit = "*"
-
-# test
-pytest = "^8.0"
-pytest-cov = "*"
-pytest-xdist = "^3.5.0"
-pytest-profiling = "^1.7.0"
-pytest-dotenv = "^0.5.2"
-pytest-timeout = "^2.2.0"
-pytest-retry = "^1.6.3"
-pytest-mock = "*"
-greenlet = "*"  # dependency of playwright, but needed for coverage
-
-# docs
-sphinx = "^8.0"
-sphinx-click = "^6.0"
-sphinx-book-theme = "^1.0.1"
-sphinxcontrib-programoutput = "*"
-sphinxcontrib-asciinema = "*"
-myst-parser = "*"
-
-# types
-types-tabulate = "*"
-types-lxml = "*"
-
-[tool.poetry.extras]
-server = ["flask", "flask-cors"]
+[project.optional_dependencies]
+server = ["flask", "flask-cors", "fastapi", "uvicorn"]
 browser = ["playwright"]
 datascience = ["matplotlib", "pandas", "numpy", "pillow"]
 computer = ["pillow"]
-youtube = ["youtube_transcript_api"]
+youtube = ["youtube-transcript-api"]
 tts = ["sounddevice", "scipy", "numpy"]
 all = [
     # server
-    "flask", "flask-cors",
+    "flask", "flask-cors", "fastapi[standard]", "uvicorn",
     # browser
     "playwright",
     # datascience
-    "matplotlib", "pandas", "numpy", "scipy", "pillow",
+    "matplotlib", "pandas", "numpy", "pillow",
     # computer
     "pillow",
     # youtube transcript tool
-    "youtube_transcript_api",
+    "youtube-transcript-api",
     # tts
     "sounddevice", "scipy", "numpy",
 ]
 
+[project.scripts]
+conductor = "gptme.cli:main"
+conductor-server = "gptme.server.cli:main"
+conductor-eval = "gptme.eval.main:main"
+conductor-util = "gptme.util.cli:main"
+conductor-nc = "gptme.ncurses:main"
+conductor-wut = "gptme.wut:main"
+    
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 
 [tool.ruff.lint]
-# Enable Pyflakes (`F`) and a subset of the pycodestyle (`E`)  codes by default.
-# Unlike Flake8, Ruff doesn't enable pycodestyle warnings (`W`) or
-# McCabe complexity (`C901`) by default.
 select = ["E4", "E7", "E9", "F", "B", "UP"]
 ignore = ["E402", "E501", "B905"]
-#fixable = ["ALL"]
-#unfixable = ["B"]
 
 [tool.mypy]
 check_untyped_defs = true
 disable_error_code = "import-untyped"
 
 [[tool.mypy.overrides]]
-module = "langchain.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "numpy.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "scipy.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "sounddevice.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "flask.*"
+module = ["langchain.*", "numpy.*", "scipy.*", "sounddevice.*", "flask.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "eval: marks tests as evals (deselect with '-m \"not eval\"'), these may fail, and will not run in CI",
-    "serial",
+"slow: marks tests as slow (deselect with '-m \"not slow\"')",
+"eval: marks tests as evals (deselect with '-m \"not eval\"'), these may fail, and will not run in CI",
+"serial",
 ]
 
 [tool.coverage.run]
-# Needed to get playwright to play nice with coverage
-# https://stackoverflow.com/a/28589618/965332
 concurrency = ["greenlet"]
-#branch = true
 
 [tool.coverage.report]
-# Regexes for lines to exclude from consideration
 exclude_also = [
-    # Don't complain if tests don't hit defensive assertion code
     "raise NotImplementedError",
-
-    # Don't complain about interactive stuff
     "except KeyboardInterrupt:",
     "if interactive:",
     "if ask:",
-
-    # Don't complain if non-runnable code isn't run:
     "if __name__ == .__main__.:",
     "if TYPE_CHECKING:",
 ]
 
+
+[tool.hatch.build.targets.wheel]
+packages = ["/gptme"]
+
 [build-system]
-requires = ["poetry-core>=2.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"

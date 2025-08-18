@@ -16,7 +16,6 @@ eval[_-]results*
 scripts/build_changelog.py
 
 # build/test/prof/cache
-dist
 prof
 tests/output
 docs/_build
@@ -24,7 +23,6 @@ docs/_build
 coverage.xml
 htmlcov
 junit.xml
-__pycache__
 .*cache
 
 # filetypes
@@ -35,3 +33,15 @@ __pycache__
 *.png
 .aider*
 .env
+
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
